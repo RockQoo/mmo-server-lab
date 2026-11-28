@@ -93,6 +93,22 @@ switch (state)
 | 매크로 | 대문자 + `_`, 되도록 쓰지 않음 | `ASSERT_CRASH` |
 | 파일 | 클래스 이름과 같게, .h와 .cpp는 같은 폴더 | `Base/ByteWriter.h`, `Base/ByteWriter.cpp` |
 
+### 역할별 이름 (2026-11-29)
+
+같은 역할이면 같은 모양으로 짓는다. 새 클래스 이름 후보를 낼 때 이 표부터 맞춰 본다. 표에 없는 역할이 생기면 한 줄 추가한다. C++·C# 이름은 같다(C# 인터페이스만 `I` 접두사).
+
+| 역할 | 규칙 | 예 |
+|---|---|---|
+| 다시 쓰는 저장소 | `XxxPool` | `BufferPool`, `ObjectPool<T>`, `SessionPool` |
+| 풀에서 빌린 것(RAII, 자동 반납) | `PooledXxx` | `PooledBuffer`, `PooledPtr<T>` |
+| 식별자: 그 대상이 **누구인가**. 다시 쓰지 않고 옛것이 되지 않는다(로그, DB, 다른 서버에 알릴 때) | `XxxId` | `TimerId`, `Ruid` |
+| 핸들: 다시 쓰는 자리를 **가리키는** 값. (번호, 세대)이고 옛것이면 거절한다(같은 프로세스 안에서 접근할 때) | `XxxHandle` | `SessionHandle` |
+| 서버가 구현하는 콜백 묶음 | `XxxEvents`(C# `IXxxEvents`) | `SessionEvents` / `ISessionEvents`, `SessionPoolEvents` |
+| 여러 개를 묶어 관리 | `XxxGroup` | `LaneGroup` |
+| 만들어 내는 것 | `XxxGenerator` | `RuidGenerator` |
+
+- 단수·복수는 뜻을 따른다: 지표 하나는 `MetricCounter`, 여러 지표를 내보내면 `MetricsReporter`.
+
 ### enum (2026-11-24)
 
 - `enum class`에는 **0 값을 둔다**(보통 `None = 0`). `Job job{}`처럼 기본값으로 만든 값이 없는 값(0)이 되지 않게 한다. clang-tidy `bugprone-invalid-enum-default-initialization`과 C# CA1008이 같은 규칙이고, 두 언어 모두 검사한다.

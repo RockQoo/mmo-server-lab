@@ -7,6 +7,7 @@ namespace Network;
 
 public enum DisconnectReason
 {
+    None,         // 아직 끊기지 않았다(기본값)
     Closed,       // 상대가 연결을 닫았다
     Requested,    // 이쪽에서 Disconnect() 를 불렀다
     BadPacket,    // 패킷 크기가 이상하다(너무 작거나 상한보다 큼)
@@ -55,7 +56,7 @@ public sealed class Session
     private readonly int _maxSendQueueBytes;
     private long _queuedBytes; // Send 가 넣고 송신 루프가 아직 보내지 못한 바이트
     private int _disconnecting;
-    private long _closeCause; // 처음 끊은 쪽: 아래 32비트 = 이유 + 1(0 = 없음), 위 32비트 = SocketError
+    private long _closeCause; // 처음 끊은 쪽: 아래 32비트 = 이유(None = 없음), 위 32비트 = SocketError
 
     private Session(Socket socket, ISessionEvents events, int maxPacketSize, int maxSendQueueBytes)
     {
@@ -116,7 +117,8 @@ public sealed class Session
     // 끊긴 이유를 처음 한 번만 적고(먼저 끊은 쪽이 이긴다) 기다리던 수신·송신을 깨운다.
     private void Close(DisconnectReason reason, SocketError socketError)
     {
-        var cause = ((long)socketError << 32) | (uint)((int)reason + 1);
+        Debug.Assert(reason != DisconnectReason.None, "close needs a reason");
+        var cause = ((long)socketError << 32) | (uint)reason;
         Interlocked.CompareExchange(ref _closeCause, cause, 0);
         if (Interlocked.Exchange(ref _disconnecting, 1) == 0)
         {
@@ -146,7 +148,7 @@ public sealed class Session
         Interlocked.Exchange(ref _disconnecting, 1);
         if (Interlocked.Read(ref _closeCause) is var cause and not 0)
         {
-            (reason, error) = ((DisconnectReason)((int)(cause & 0xFFFF_FFFF) - 1), (SocketError)(int)(cause >> 32));
+            (reason, error) = ((DisconnectReason)(int)(cause & 0xFFFF_FFFF), (SocketError)(int)(cause >> 32));
         }
         lock (_sendLock)
         {

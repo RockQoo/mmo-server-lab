@@ -42,6 +42,7 @@ namespace Network
 
     enum class DisconnectReason : uint8_t
     {
+        None,         // 아직 끊기지 않았다(기본값)
         Closed,       // 상대가 연결을 닫았다
         Requested,    // 이쪽에서 Disconnect() 를 불렀다
         BadPacket,    // 패킷 크기가 이상하다(너무 작거나 상한보다 큼)
@@ -125,7 +126,7 @@ namespace Network
         IoOperation _recvOperation;
         std::shared_ptr<Session> _recvSelf; // 걸어 둔 수신이 쥐는 참조(A안의 핵심). 수신 완료에서 놓는다
         std::atomic<bool> _disconnecting{false};
-        // 처음 끊은 쪽의 이유(+1, 0 = 아직 없음)와 OS 오류를 한 값에 담는다(둘을 따로 쓰면 그 사이에 읽힐 수 있다)
+        // 처음 끊은 쪽의 이유(None = 아직 없음)와 OS 오류를 한 값에 담는다(둘을 따로 쓰면 그 사이에 읽힐 수 있다)
         std::atomic<uint64_t> _closeCause{0};
 
         // 송신. _sendMutex 가 _sendQueue·_sendPosted 를 지킨다. _sending·_sendOffset 은 걸린 송신(하나뿐)만 만진다.

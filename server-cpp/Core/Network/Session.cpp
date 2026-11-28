@@ -18,10 +18,10 @@ namespace Network
             return reinterpret_cast<OVERLAPPED*>(operation.overlapped.data());
         }
 
-        // _closeCause: 아래 8비트 = 이유 + 1(0 = 아직 없음), 위 32비트 = OS 오류
+        // _closeCause: 아래 8비트 = 이유(None = 아직 없음), 위 32비트 = OS 오류
         constexpr uint64_t EncodeCause(const DisconnectReason reason, const uint32_t osError) noexcept
         {
-            return (uint64_t{static_cast<uint8_t>(reason)} + 1) | (uint64_t{osError} << 32);
+            return uint64_t{static_cast<uint8_t>(reason)} | (uint64_t{osError} << 32);
         }
     } // namespace
 
@@ -67,6 +67,7 @@ namespace Network
 
     void Session::Close(const DisconnectReason reason, const uint32_t osError) noexcept
     {
+        DEBUG_ASSERT(reason != DisconnectReason::None, "끊긴 이유가 없다");
         auto none = uint64_t{0};
         _closeCause.compare_exchange_strong(none, EncodeCause(reason, osError), std::memory_order_acq_rel);
         if (!_disconnecting.exchange(true, std::memory_order_acq_rel))
@@ -207,7 +208,7 @@ namespace Network
         auto actualError = osError;
         if (const auto cause = _closeCause.load(std::memory_order_acquire); cause != 0)
         {
-            actual = static_cast<DisconnectReason>(static_cast<uint8_t>(cause & 0xFF) - 1);
+            actual = static_cast<DisconnectReason>(static_cast<uint8_t>(cause & 0xFF));
             actualError = static_cast<uint32_t>(cause >> 32);
         }
         _events.OnDisconnected(*this, actual, actualError);
