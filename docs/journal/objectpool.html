@@ -187,6 +187,42 @@ td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-n
 <h3>덤으로 알게 된 것: BufferPool이 느린 이유</h3>
 <p>같은 구조인데 <code>ObjectPool</code>(헤더 템플릿, 모두 인라인)은 1스레드 625~845M/s, <code>BufferPool</code>(<code>.cpp</code>에 있어 호출이 인라인되지 않음)은 200~290M/s다. 후순위 목록의 "BufferPool 2판 최적화 ① 빠른 길을 헤더 inline으로"의 근거가 됐다(PROGRESS).</p>
 
+<h2>2026-11-29 · 풀 세 개와 고르는 기준 (C안 SessionPool 을 만들며)</h2>
+<p><strong>질문</strong>: 풀이 BufferPool, ObjectPool, SessionPool 세 개로 나뉘었다. SessionPool은 왜 필요한가(ObjectPool·BufferPool로 왜 안 되나)? 새 기능이 생기면 무엇을 쓰고, 언제 새 풀을 만드나?</p>
+<div class="table-wrap"><table>
+<tr><th>풀</th><th>무엇을 다시 쓰나</th><th>나누는 기준</th><th>쓰는 곳</th></tr>
+<tr><td><strong>BufferPool</strong></td><td>타입 없는 바이트</td><td>크기별 5등급(256B~64KB)</td><td>패킷·직렬화 바이트, 메시지 안 가변 길이 본문</td></tr>
+<tr><td><strong>ObjectPool&lt;T&gt;</strong></td><td>타입이 있는 객체(반납 때 소멸하지 않고 <code>Reset()</code>)</td><td>타입별 하나</td><td>Lane 사이 큰 메시지(결정 004), 게임 객체</td></tr>
+<tr><td><strong>SessionPool</strong>(C안, R&amp;D)</td><td>연결 자리(슬롯)</td><td>서버에 하나, 최대 동접만큼 고정</td><td>세션. A·C 비교에서 A안이 이기면 없어진다</td></tr>
+</table></div>
+
+<h3>SessionPool 이 ObjectPool 로 안 되는 이유</h3>
+<p>BufferPool과 ObjectPool은 모두 <strong>"주인이 놓으면 그때 반납"</strong>한다. 놓는 순간 다 썼다고 믿는다. 세션은 그 믿음이 깨진다.</p>
+<div class="table-wrap"><table>
+<tr><th>세션에서 생기는 일</th><th>ObjectPool 로 하면</th><th>필요한 것</th></tr>
+<tr><td>게임 코드가 놓아도 OS(IOCP)가 아직 그 메모리에 수신 결과를 쓰는 중일 수 있다</td><td>바로 반납 → 다른 연결이 받음 → OS가 남의 버퍼에 쓴다</td><td><strong>핀</strong>: 걸린 I/O가 0이 될 때까지 다시 쓰지 않기</td></tr>
+<tr><td>다른 Lane이 그 세션을 아직 가리킨다(나중에 보낼 패킷)</td><td>다시 빌려 간 남의 세션을 가리킨다(ABA). 알아낼 방법이 없다</td><td><strong>세대</strong>: 옛 참조 거절</td></tr>
+<tr><td>메시지에 "어느 세션"을 담아 넘긴다</td><td>포인터뿐, 번호로 찾을 수 없다</td><td><strong>번호로 찾기</strong>: 고정 배열의 index</td></tr>
+</table></div>
+<p>SessionPool의 핵심은 메모리 재사용이 아니라 <strong>수명 관리</strong>다. 이름에 Pool이 같이 들어가도 ObjectPool로 덮을 수 없다.</p>
+
+<h3>새 기능이 생길 때 고르는 순서</h3>
+<pre>0. 풀이 필요한가?  ── 자주 만들고 버리는데, 측정해서 new/delete 가 실제로 비싼가
+        │ 아니면 → 그냥 new (작은 객체는 new 가 더 빠를 때도 있다)
+        ▼ 예
+1. 타입 없는 바이트인가? (패킷, 직렬화, 가변 길이 본문)
+        │ 예 → BufferPool
+        ▼ 아니오 (타입이 있는 객체)
+2. "주인이 놓으면 다 쓴 것"이 맞나?
+        │ 예 → ObjectPool&lt;T&gt;   (Lane 메시지, 투사체, 이펙트처럼 주인 하나)
+        ▼ 아니오
+3. 놓은 뒤에도 누가 계속 쓰거나 가리킨다 → 핀·세대가 있는 슬롯 표 (SessionPool 방식)</pre>
+<ul>
+  <li><strong>새 풀은 3번일 때만 생긴다</strong>: 놓은 뒤에도 다른 곳이 가리킨다(세대), 놓은 시점과 다 쓴 시점이 다르다(핀), 번호로 찾아야 한다(고정 배열) 중 하나라도 해당할 때.</li>
+  <li>앞으로 생길 만한 예: ZoneServer의 게임 엔티티. 다른 엔티티가 공격 대상으로 가리키는데 죽어서 자리가 다시 쓰이면 같은 문제다. 이런 경우가 두 번째로 나오면 <code>SessionSlotTable</code>을 일반 슬롯 표로 꺼내 같이 쓴다(지금은 쓰는 곳이 하나라 일반화하지 않는다).</li>
+  <li>예전 쓸 곳 바로잡음: 위 질문 1의 "송신 컨텍스트"는 이제 필요 없다. Session의 Send는 세션마다 고정된 보낼 줄(벡터 두 개)을 써서 송신마다 빌리는 객체가 없다(2026-11-28).</li>
+</ul>
+
 </main>
 </body>
 </html>
