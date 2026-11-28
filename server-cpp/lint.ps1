@@ -88,5 +88,20 @@ foreach ($file in $files) {
     }
 }
 
+# 4) Network 경계(CLAUDE.md "Network 공개 API"): 서버·게임 코드는 IOCP 를 모른다. Linux 로 옮길 때 Core/Network 만 바꾸게.
+#   Core/Network 밖에서 내부 구현(IocpCore, IoOperation)을 include 하거나 이름을 쓰면 실패. 서버는 IoEngine 을 쓴다.
+$networkInternal = '#include\s+"Network/IocpCore\.h"|\b(IocpCore|IoOperation)\b'
+foreach ($file in $files) {
+    if ($file -match '\\Core\\Network\\') { continue }
+    $lines = [System.IO.File]::ReadAllLines($file, [System.Text.Encoding]::UTF8)
+    for ($i = 0; $i -lt $lines.Length; $i++) {
+        $code = $lines[$i] -replace '//.*$', ''
+        if ($code -cmatch $networkInternal) {
+            $problems++
+            Write-Output "boundary: ${file}:$($i + 1): Network internal (IocpCore/IoOperation) outside Core/Network - use IoEngine"
+        }
+    }
+}
+
 Write-Output "lint: $problems problem(s)"
 if ($problems) { exit 1 }

@@ -210,6 +210,7 @@ gtest_discover_tests(MemoryTests EXTRA_ARGS --gtest_catch_exceptions=0)
 add_library(Network STATIC
     Core/Network/IocpCore.cpp
     Core/Network/IocpCore.h
+    Core/Network/IoEngine.h
     Core/Network/PacketFramer.h
     Core/Network/PacketHeader.h
 )

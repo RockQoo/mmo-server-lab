@@ -5,9 +5,14 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
+#include "Network/IoEngine.h"
 #include "Network/IocpCore.h"
+
+// 서버가 쓰는 이름은 컴파일할 때 고른 구현의 별칭이다(Windows = IocpCore, 비용 0).
+static_assert(std::is_same_v<Network::IoEngine, Network::IocpCore>);
 
 using Network::IocpCore;
 using Network::IoOperation;

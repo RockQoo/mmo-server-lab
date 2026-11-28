@@ -76,6 +76,8 @@ MMORPG 서버를 기능 하나씩 만들면서, **설계 결정마다 벤치마�
 
 **docs 파일 이름 규칙(2026-11-26)**: 폴더·파일 모두 영어 소문자, 단어는 `-` 하나로 잇는다(`_`, 띄어쓰기, 한글 쓰지 않음). 클래스 이름은 소문자로 붙여 한 단어로 쓴다(`bufferpool`, `lanegroup`: 클래스 이름으로 검색하면 바로 나온다). 차례가 있으면 `NNN-` 접두사. 예: `007-bufferpool.html`, `003-assert-and-warnings.html`. 내용은 한국어로 쓰고 `docs/README.md` 목차에 한글 설명을 단다.
 
+**Network 공개 API(2026-11-28)**: 서버·게임 코드는 `Network::IoEngine`, `Listener`, `Session`(보내기, 끊기, 받은 패킷 콜백)만 쓴다. `IocpCore`, `IoOperation`, AcceptEx·WSARecv·WSASend, `SOCKET` 같은 내부 구현은 `Core/Network` 안에서만 쓴다. Linux로 옮길 때 `Core/Network`만 바꾸기 위해서다. 구현은 컴파일할 때 고른다(`IoEngine` = Windows에서 `IocpCore` 별칭, 가상 함수 없음). `lint.ps1`이 `Core/Network` 밖의 `IocpCore`·`IoOperation` 사용을 막는다.
+
 의존 방향은 `서버 → Core`만 있다. 서버 실행 파일끼리 서로 링크하지 않는다(통신만 한다).
 
 이름, 중괄호, 폴더 규칙은 `docs/coding-style.md`. 최상위는 소문자, `server-cpp/`·`server-cs/` 안은 전부 Pascal. 진행 목록은 `PROGRESS.md`.
