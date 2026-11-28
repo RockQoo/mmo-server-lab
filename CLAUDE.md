@@ -87,7 +87,10 @@ MMORPG 서버를 기능 하나씩 만들면서, **설계 결정마다 벤치마�
 ```powershell
 powershell -File server-cpp/build.ps1 -Config debug          # 빌드 (release도 가능)
 powershell -File server-cpp/build.ps1 -Config release -Test  # 빌드 + 단위 테스트 (qa.json이 쓴다)
+powershell -File server-cpp/build.ps1 -Config asan -Test     # debug + AddressSanitizer(지운 뒤 사용·버퍼 넘침 검사)
 ```
+
+- **asan**(2026-11-29): `/fsanitize=address`, `/RTC1`·증분 링크는 끈다. 크래시 처리 시험(DeathTest)은 뺀다(ASan 이 크래시 처리기를 먼저 건다). 실행 파일을 직접 돌릴 때는 ASan 런타임 DLL 이 있는 **빌드한 컴파일러와 같은 버전**의 `VC/Tools/MSVC/<버전>/bin/Hostx64/x64` 폴더를 PATH 에 넣는다(없으면 출력 없이 끝나 통과처럼 보이고, 다른 버전 DLL 이면 ASan 이 오류를 낸다). ASan 은 지운 메모리 사용은 잡지만, 다시 쓰는 메모리(세션 풀 슬롯)를 옛 참조로 건드리는 것은 못 잡는다.
 
 - VS 개발자 환경을 켜고 Ninja 프리셋(`server-cpp/CMakePresets.json`)으로 빌드한다. 결과는 `server-cpp/build/<config>/`.
 - 외부 라이브러리는 `server-cpp/vcpkg.json`(manifest, VS 포함 vcpkg)에 추가한다.

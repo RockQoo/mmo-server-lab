@@ -25,6 +25,12 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     {
+      "name": "asan",
+      "displayName": "Debug + AddressSanitizer (build.ps1 -Config asan)",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "MMO_ASAN": "ON" }
+    },
+    {
       "name": "vs",
       "displayName": "Visual Studio 2026 솔루션 (build.ps1 -Sln)",
       "generator": "Visual Studio 18 2026",
@@ -36,10 +42,18 @@
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug" },
-    { "name": "release", "configurePreset": "release" }
+    { "name": "release", "configurePreset": "release" },
+    { "name": "asan", "configurePreset": "asan" }
   ],
   "testPresets": [
     { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true } },
-    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } }
+    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } },
+    {
+      "name": "asan",
+      "configurePreset": "asan",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "name": "DeathTest" } },
+      "description": "크래시 처리 시험(DeathTest)은 뺀다: ASan 이 자기 크래시 처리기를 먼저 걸어, 일부러 죽일 때 우리 처리기(덤프·로그 flush)가 불리지 않는다. 코드 버그가 아니다"
+    }
   ]
 }

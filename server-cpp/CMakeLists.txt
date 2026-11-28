@@ -30,6 +30,15 @@ if(MSVC)
     # 정적 분석(/analyze): 컴파일하면서 널 역참조·버퍼 넘침·초기화 안 된 값 같은 버그를 찾는다. 경고와 같이 에러가 된다.
     add_compile_options(/analyze /analyze:external-)
 
+    # AddressSanitizer(asan 프리셋): 지운 뒤 사용·버퍼 넘침·두 번 지우기를 그 줄에서 잡는다. 약 2배 느려 시험에만 쓴다.
+    # MSVC 에서 /RTC1(실행 중 검사)·증분 링크와 같이 쓸 수 없어 이 빌드에서만 끈다.
+    option(MMO_ASAN "AddressSanitizer 로 빌드" OFF)
+    if(MMO_ASAN)
+        add_compile_options(/fsanitize=address)
+        string(REPLACE "/RTC1" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
+        add_link_options(/INCREMENTAL:NO)
+    endif()
+
     # release 도 심볼(.pdb)을 만든다. 없으면 크래시 덤프가 함수 이름·줄 번호 없이 주소만 남는다(performance.html 사례 14).
     # 최적화는 그대로다: /Zi 는 pdb 만 따로 쓰고, /OPT:REF·/OPT:ICF 는 /DEBUG 가 끄는 링크 최적화를 다시 켠다.
     # 배포할 때는 빌드마다 exe 와 pdb 를 같이 보관한다.

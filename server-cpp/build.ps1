@@ -1,10 +1,11 @@
 ﻿# VS 개발자 환경(cl, ninja, cmake)을 켜고 프리셋으로 빌드한다.
-# 사용: powershell -File server-cpp/build.ps1 [-Config debug|release] [-Test]
+# 사용: powershell -File server-cpp/build.ps1 [-Config debug|release|asan] [-Test]
+#   asan: debug + AddressSanitizer(지운 뒤 사용·버퍼 넘침 검사). 약 2배 느리다
 #   -Test: 빌드 후 ctest로 단위 테스트까지 돌린다(qa.json이 쓴다).
 #   -Sln:  VS 솔루션(build/vs)과 필터(Core/Servers/Tests.slnf)를 만들고 Visual Studio로 연다. 빌드는 VS에서 한다(OpenVS.bat이 쓴다).
 #   -Filter: -Sln 으로 열 때 필터. All(전체 솔루션), Core, Servers, Tests
 param(
-    [ValidateSet('debug', 'release')]
+    [ValidateSet('debug', 'release', 'asan')]
     [string]$Config = 'debug',
     [switch]$Test,
     [switch]$Sln,
