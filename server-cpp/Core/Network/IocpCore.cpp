@@ -7,6 +7,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include <WinSock2.h> // WSAStartup: 소켓을 쓰기 전에 한 번(엔진이 맡는다)
 #include <Windows.h>
 #include <winternl.h> // RtlNtStatusToDosError: 완료 칸의 NTSTATUS → Windows 오류 번호
 
@@ -32,6 +33,8 @@ namespace Network
     IocpCore::IocpCore(const std::string_view name, const uint32_t threadCount) : _name{name}
     {
         ASSERT(threadCount > 0, "IOCP 스레드는 1개 이상");
+        WSADATA wsa{};
+        ASSERT(WSAStartup(MAKEWORD(2, 2), &wsa) == 0, "WSAStartup 실패"); // 횟수를 세므로 엔진마다 불러도 된다
         const auto port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, threadCount);
         ASSERT(port != nullptr, "CreateIoCompletionPort 실패");
         _port = reinterpret_cast<std::uintptr_t>(port);
@@ -59,6 +62,7 @@ namespace Network
     {
         Stop();
         CloseHandle(ToHandle(_port));
+        WSACleanup();
     }
 
     bool IocpCore::Post(IoOperation& operation, const uint32_t bytes)

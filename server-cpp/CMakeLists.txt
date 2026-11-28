@@ -211,17 +211,22 @@ add_library(Network STATIC
     Core/Network/IocpCore.cpp
     Core/Network/IocpCore.h
     Core/Network/IoEngine.h
+    Core/Network/Listener.cpp
+    Core/Network/Listener.h
     Core/Network/PacketFramer.h
     Core/Network/PacketHeader.h
+    Core/Network/Socket.cpp
+    Core/Network/Socket.h
 )
-target_link_libraries(Network PUBLIC Base PRIVATE ntdll) # ntdll: RtlNtStatusToDosError(완료 결과 → 오류 번호)
+target_link_libraries(Network PUBLIC Base PRIVATE ntdll ws2_32) # ntdll: RtlNtStatusToDosError(완료 결과 → 오류 번호), ws2_32: Winsock
 set_target_properties(Network PROPERTIES FOLDER Core/Network)
 
 add_executable(NetworkTests
     Core/Network/Tests/IocpCoreTest.cpp
+    Core/Network/Tests/ListenerTest.cpp
     Core/Network/Tests/PacketFramerTest.cpp
 )
-target_link_libraries(NetworkTests PRIVATE Network GTest::gtest_main)
+target_link_libraries(NetworkTests PRIVATE Network GTest::gtest_main ws2_32) # ws2_32: 테스트 쪽 클라이언트 소켓
 target_compile_definitions(NetworkTests PRIVATE MMO_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../testdata")
 set_target_properties(NetworkTests PROPERTIES FOLDER Core/Network/Tests)
 if(MSVC)

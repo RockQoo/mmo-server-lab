@@ -71,6 +71,12 @@ namespace Network
         // handler 안(IOCP 스레드)에서 부르면 안 된다(자기 스레드를 기다리게 된다). 완료 포트는 소멸자에서 닫는다.
         void Stop();
 
+        // Stop 을 불렀는가(Listener·Session 이 닫을 때 완료를 기다릴지 정한다)
+        [[nodiscard]] bool IsStopped() const noexcept
+        {
+            return _stopped.load(std::memory_order_acquire);
+        }
+
         [[nodiscard]] std::size_t ThreadCount() const noexcept
         {
             return _threads.size();
