@@ -3,6 +3,9 @@
 #include <atomic>
 #include <format>
 #include <memory>
+#include <mutex>
+#include <utility>
+#include <vector>
 
 #include "Network/RecvBuffer.h"
 
@@ -43,19 +46,29 @@ namespace Network
         Socket socket{};
         std::unique_ptr<RecvBuffer> recv{}; // 슬롯을 처음 쓸 때 만들고, 다시 쓸 때는 비워서 그대로 쓴다
         IoOperation recvOperation{};
-        std::atomic<uint64_t> closeCause{}; // 처음 끊은 쪽의 이유(Disconnect)
+        std::atomic<uint64_t> closeCause{}; // 처음 끊은 쪽의 이유(CloseSlot)
+
+        // 송신(A안 Session 과 같다). sendMutex 가 sendQueue·sendPosted 를 지킨다.
+        // sending·sendOffset 은 걸린 송신만 만진다.
+        std::mutex sendMutex;
+        std::vector<std::byte> sendQueue; // Send 가 쌓는 곳
+        std::vector<std::byte> sending;   // 보내는 중(완료되면 sendQueue 와 바꾼다)
+        std::size_t sendOffset{};
+        bool sendPosted{};
+        IoOperation sendOperation{};
     };
 
     SessionPool::SessionPool(IoEngine& engine, SessionPoolEvents& events, const uint32_t maxSessions,
-                             const std::size_t maxPacketSize)
-        : _engine{engine}, _events{events}, _framer{maxPacketSize}, _maxPacketSize{maxPacketSize}, _table{maxSessions},
-          _slots{std::make_unique<Slot[]>(maxSessions)}
+                             const std::size_t maxPacketSize, const std::size_t maxSendQueueBytes)
+        : _engine{engine}, _events{events}, _framer{maxPacketSize}, _maxPacketSize{maxPacketSize},
+          _maxSendQueueBytes{maxSendQueueBytes}, _table{maxSessions}, _slots{std::make_unique<Slot[]>(maxSessions)}
     {
         for (auto index = uint32_t{}; index < maxSessions; ++index)
         {
             auto& slot = _slots[index];
             slot.pool = this;
             slot.recvOperation = IoOperation(&OnRecv, &slot);
+            slot.sendOperation = IoOperation(&OnSend, &slot);
         }
     }
 
@@ -117,18 +130,71 @@ namespace Network
 
     bool SessionPool::Disconnect(const SessionHandle handle) noexcept
     {
+        return CloseSlot(handle, DisconnectReason::Requested, 0);
+    }
+
+    bool SessionPool::CloseSlot(const SessionHandle handle, const DisconnectReason reason,
+                                const uint32_t osError) noexcept
+    {
         if (!_table.Close(handle)) // 옛 핸들이거나 이미 끊는 중. 성공하면 핀 하나를 쥐어 슬롯이 넘어가지 않는다
         {
             return false;
         }
         auto& slot = _slots[handle.index];
         auto none = uint64_t{0};
-        slot.closeCause.compare_exchange_strong(none, EncodeCause(DisconnectReason::Requested, 0),
-                                                std::memory_order_acq_rel);
-        // 걸어 둔 수신을 취소한다 → 오류로 완료 → OnRecv 가 Finish(A안과 같다). 소켓은 다시 쓸 때 닫는다.
+        slot.closeCause.compare_exchange_strong(none, EncodeCause(reason, osError), std::memory_order_acq_rel);
+        // 걸어 둔 수신·송신을 취소한다 → 오류로 완료 → OnRecv 가 Finish(A안과 같다). 소켓은 다시 쓸 때 닫는다.
         CancelIoEx(reinterpret_cast<HANDLE>(slot.socket.Native()), nullptr); // NOLINT(performance-no-int-to-ptr)
         UnpinSlot(slot);
         return true;
+    }
+
+    bool SessionPool::Send(const SessionHandle handle, const std::span<const std::byte> packet)
+    {
+        ASSERT(packet.size() >= PacketHeaderSize &&
+                   ReadPacketHeader(packet.first<PacketHeaderSize>()).size == packet.size(),
+               "Send 는 머리까지 쓴 완성 패킷을 받는다(머리의 크기 = packet.size())");
+        if (!_table.TryPin(handle)) // 부르는 동안 쥐는 핀: 보내는 중에 자리가 다른 연결로 넘어가지 않는다
+        {
+            return false;
+        }
+        auto& slot = _slots[handle.index];
+        auto overflow = false;
+        auto post = false;
+        {
+            const std::scoped_lock lock{slot.sendMutex};
+            if (slot.sendQueue.size() + packet.size() > _maxSendQueueBytes)
+            {
+                overflow = true;
+            }
+            else
+            {
+                slot.sendQueue.insert(slot.sendQueue.end(), packet.begin(), packet.end());
+                if (!slot.sendPosted)
+                {
+                    slot.sendPosted = true;
+                    std::swap(slot.sendQueue, slot.sending); // sending 은 비어 있었다(걸린 송신이 없으므로)
+                    post = true;
+                }
+            }
+        }
+        if (overflow)
+        {
+            CloseSlot(handle, DisconnectReason::SendOverflow, 0);
+            UnpinSlot(slot);
+            return false;
+        }
+        if (!post)
+        {
+            UnpinSlot(slot); // 걸린 송신이 끝나면 같이 보낸다
+            return true;
+        }
+        if (!PostSend(slot)) // 걸리면 부르는 동안 쥔 핀을 송신이 이어받는다
+        {
+            CloseSlot(handle, DisconnectReason::Error, static_cast<uint32_t>(WSAGetLastError()));
+            UnpinSlot(slot);
+        }
+        return true; // 줄에는 넣었다(송신 실패로 끊기면 OnDisconnected 로 알린다)
     }
 
     std::size_t SessionPool::UsedCount()
@@ -213,6 +279,11 @@ namespace Network
     {
         const auto handle = slot.handle;
         const auto closedHere = _table.Close(handle); // 상대가 닫았거나 오류: 여기서 끊는 중으로(핀 하나 더)
+        if (closedHere)
+        {
+            // 걸린 송신이 남아 있으면 취소한다(상대가 받지 않으면 송신 핀이 풀리지 않아 자리가 다시 쓰이지 않는다)
+            CancelIoEx(reinterpret_cast<HANDLE>(slot.socket.Native()), nullptr); // NOLINT(performance-no-int-to-ptr)
+        }
         auto actual = reason;
         auto actualError = osError;
         if (const auto cause = slot.closeCause.load(std::memory_order_acquire); cause != 0)
@@ -241,12 +312,81 @@ namespace Network
         {
             slot.recv->Clear(); // 메모리는 남겨 다음 연결이 그대로 쓴다
         }
+        slot.sendQueue.clear(); // 용량은 남긴다
+        slot.sending.clear();
+        slot.sendOffset = 0;
+        slot.sendPosted = false;
         slot.handle = {};
         {
             // 잠금 안에서 Recycle 과 알림: 소멸자는 FreeCount 를 본 뒤 잠금을 놓고 잠든다. 그 사이에 알리면 놓친다
             const std::scoped_lock lock{_idleMutex};
             _table.Recycle(index);
             _idle.notify_all();
+        }
+    }
+    bool SessionPool::PostSend(Slot& slot)
+    {
+        slot.sendOperation.ResetOverlapped();
+        WSABUF buffer{.len = static_cast<ULONG>(slot.sending.size() - slot.sendOffset),
+                      .buf = reinterpret_cast<char*>(slot.sending.data() + slot.sendOffset)};
+        if (WSASend(static_cast<SOCKET>(slot.socket.Native()), &buffer, 1, nullptr, 0, ToOverlapped(slot.sendOperation),
+                    nullptr) == SOCKET_ERROR &&
+            WSAGetLastError() != WSA_IO_PENDING)
+        {
+            return false;
+        }
+        if (!_table.IsOpen(slot.handle))
+        {
+            CancelIoEx(reinterpret_cast<HANDLE>(slot.socket.Native()), nullptr); // NOLINT(performance-no-int-to-ptr)
+        }
+        return true;
+    }
+
+    // 송신 핀을 쥔 채로 들어온다. 다시 걸면 그 송신이 이어받고, 끝내면 놓는다.
+    void SessionPool::OnSend(IoOperation& operation, const uint32_t bytes, const uint32_t error)
+    {
+        auto& slot = *static_cast<Slot*>(operation.owner);
+        auto& pool = *slot.pool;
+        const auto handle = slot.handle;
+        if (!pool._table.IsOpen(handle))
+        {
+            pool.UnpinSlot(slot); // 끊는 중: 남은 것은 버린다. OnDisconnected 는 수신 완료가 부른다
+            return;
+        }
+        if (error != 0 || bytes == 0)
+        {
+            pool.CloseSlot(handle, DisconnectReason::Error, error);
+            pool.UnpinSlot(slot);
+            return;
+        }
+        slot.sendOffset += bytes;
+        auto more = slot.sendOffset < slot.sending.size(); // 일부만 보냈다
+        if (!more)
+        {
+            // "더 보낼 것이 있나"는 잠금 안에서 정한다. 밖에서 sending 을 다시 보면, sendPosted 를 내린 뒤 다른
+            // 스레드의 Send 가 새 송신을 걸어 둔 sending 을 보고 WSASend 를 하나 더 걸 수 있다.
+            const std::scoped_lock lock{slot.sendMutex};
+            slot.sending.clear();
+            slot.sendOffset = 0;
+            if (slot.sendQueue.empty())
+            {
+                slot.sendPosted = false;
+            }
+            else
+            {
+                std::swap(slot.sendQueue, slot.sending); // 그사이 쌓인 것을 한 번에
+                more = true;
+            }
+        }
+        if (!more)
+        {
+            pool.UnpinSlot(slot); // 보낼 것이 없다
+            return;
+        }
+        if (!pool.PostSend(slot)) // 남은 것(일부만 보냈을 때) 또는 쌓인 것
+        {
+            pool.CloseSlot(handle, DisconnectReason::Error, static_cast<uint32_t>(WSAGetLastError()));
+            pool.UnpinSlot(slot);
         }
     }
 } // namespace Network

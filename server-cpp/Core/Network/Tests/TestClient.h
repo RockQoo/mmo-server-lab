@@ -83,6 +83,28 @@ namespace TestClient
                   static_cast<int32_t>(bytes.size()));
     }
 
+    // 정확히 size 바이트를 받는다. 서버가 닫거나 5초 동안 오지 않으면 받은 데까지(테스트가 멈추지 않게).
+    inline std::vector<std::byte> RecvExactly(const Network::Socket& client, const std::size_t size)
+    {
+        const auto native = static_cast<SOCKET>(client.Native());
+        const DWORD timeoutMs = 5000;
+        setsockopt(native, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+        auto bytes = std::vector<std::byte>(size);
+        auto received = std::size_t{};
+        while (received < size)
+        {
+            const auto got = recv(native, reinterpret_cast<char*>(bytes.data() + received),
+                                  static_cast<int32_t>(size - received), 0);
+            if (got <= 0)
+            {
+                bytes.resize(received);
+                break;
+            }
+            received += static_cast<std::size_t>(got);
+        }
+        return bytes;
+    }
+
     // 서버가 연결을 닫았는지(recv 가 0 또는 오류). 5초 안에 닫히지 않으면 false(버그가 있어도 테스트가 멈추지 않고
     // 실패한다. 변이 시험에서 소켓을 닫지 않게 바꾸자 끝없이 기다렸다).
     inline bool ServerClosed(const Network::Socket& client)

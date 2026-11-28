@@ -50,6 +50,13 @@ namespace
                 const std::scoped_lock lock{mutex};
                 packets.push_back({header.id, {body.begin(), body.end()}});
             }
+            if (echo)
+            {
+                auto packet = std::vector<std::byte>(Network::PacketHeaderSize);
+                Network::WritePacketHeader(std::span{packet}.first<Network::PacketHeaderSize>(), header);
+                packet.insert(packet.end(), body.begin(), body.end());
+                EXPECT_TRUE(pool->Send(handle, packet));
+            }
             if (header.id == disconnectOnId)
             {
                 EXPECT_TRUE(pool->Disconnect(handle));
@@ -68,6 +75,7 @@ namespace
         }
 
         SessionPool* pool{};
+        bool echo{}; // 받은 패킷을 그대로 Send 로 돌려준다
         std::mutex mutex;
         std::vector<Received> packets;
         std::vector<DisconnectReason> reasons;
@@ -80,8 +88,9 @@ namespace
     // 엔진 + 풀 + Listener. 받은 연결마다 풀에 넣고 핸들을 남긴다.
     struct Server
     {
-        explicit Server(const uint32_t maxSessions = 64, const std::size_t maxPacketSize = Network::MaxPacketSize)
-            : pool{engine, events, maxSessions, maxPacketSize}
+        explicit Server(const uint32_t maxSessions = 64, const std::size_t maxPacketSize = Network::MaxPacketSize,
+                        const std::size_t maxSendQueueBytes = Network::DefaultMaxSendQueueBytes)
+            : pool{engine, events, maxSessions, maxPacketSize, maxSendQueueBytes}
         {
             events.pool = &pool;
             auto opened = Listener::Open(engine, "127.0.0.1", 0,
@@ -290,8 +299,115 @@ TEST(SessionPool, StaleHandleCannotTouchReusedSlot)
     EXPECT_EQ(current.index, old.index); // 같은 자리
     EXPECT_EQ(current.generation, old.generation + 1);
     EXPECT_FALSE(server.pool.IsConnected(old));
-    EXPECT_FALSE(server.pool.Disconnect(old)); // 옛 핸들은 거절
+    EXPECT_FALSE(server.pool.Disconnect(old));               // 옛 핸들은 거절
+    EXPECT_FALSE(server.pool.Send(old, Packet(0x0102, {}))); // 옛 핸들로 새 연결에 보낼 수 없다
     EXPECT_TRUE(server.pool.IsConnected(current));
     Send(second, Packet(0x0101, {}));
     ASSERT_TRUE(WaitUntil([&] { return server.events.packetCount.load() == 1; })); // 새 연결은 그대로 받는다
+}
+
+// OnPacket 안에서 Send(에코): 보낸 바이트가 순서대로 그대로 돌아온다.
+TEST(SessionPool, EchoesPacketsInOrder)
+{
+    Server server;
+    server.events.echo = true;
+    const auto client = Connect(server.listener->Port());
+    auto bytes = std::vector<std::byte>{};
+    for (auto i = int32_t{0}; i < 50; ++i)
+    {
+        const auto packet =
+            Packet(static_cast<uint16_t>(0x0100 + i), std::vector<std::byte>(static_cast<std::size_t>(i)));
+        bytes.insert(bytes.end(), packet.begin(), packet.end());
+    }
+    Send(client, bytes);
+    EXPECT_EQ(RecvExactly(client, bytes.size()), bytes);
+}
+
+// 여러 스레드가 한 연결에 동시에 Send: 빠짐없이 도착하고, 스레드마다 보낸 순서가 지켜진다.
+TEST(SessionPool, ConcurrentSendsArriveComplete)
+{
+    constexpr auto Threads = std::size_t{4};
+    constexpr auto PerThread = std::size_t{5000};
+    Server server;
+    const auto client = Connect(server.listener->Port());
+    ASSERT_TRUE(WaitUntil([&] { return server.HandleCount() == 1; }));
+    const auto handle = *server.HandleAt(0);
+    {
+        std::vector<std::jthread> senders;
+        for (auto t = std::size_t{}; t < Threads; ++t)
+        {
+            senders.emplace_back(
+                [&, t]
+                {
+                    for (auto i = std::size_t{}; i < PerThread; ++i)
+                    {
+                        // 본문: [스레드, 순번 아래, 순번 위]
+                        const auto packet = Packet(static_cast<uint16_t>(0x0100 + t),
+                                                   Body({static_cast<uint8_t>(t), static_cast<uint8_t>(i & 0xFF),
+                                                         static_cast<uint8_t>(i >> 8)}));
+                        EXPECT_TRUE(server.pool.Send(handle, packet));
+                    }
+                });
+        }
+    }
+    constexpr auto PacketBytes = Network::PacketHeaderSize + 3;
+    const auto bytes = RecvExactly(client, Threads * PerThread * PacketBytes);
+    ASSERT_EQ(bytes.size(), Threads * PerThread * PacketBytes);
+    auto next = std::vector<std::size_t>(Threads);
+    for (auto offset = std::size_t{}; offset < bytes.size(); offset += PacketBytes)
+    {
+        const auto t = static_cast<std::size_t>(bytes[offset + 4]);
+        const auto i = static_cast<std::size_t>(bytes[offset + 5]) | (static_cast<std::size_t>(bytes[offset + 6]) << 8);
+        ASSERT_LT(t, Threads);
+        ASSERT_EQ(i, next[t]) << "thread " << t;
+        ++next[t];
+    }
+    EXPECT_EQ(next, std::vector<std::size_t>(Threads, PerThread));
+}
+
+// 끊긴 뒤 Send 는 false(보내지 않는다).
+TEST(SessionPool, SendAfterDisconnectReturnsFalse)
+{
+    Server server;
+    const auto client = Connect(server.listener->Port());
+    ASSERT_TRUE(WaitUntil([&] { return server.HandleCount() == 1; }));
+    const auto handle = *server.HandleAt(0);
+    EXPECT_TRUE(server.pool.Disconnect(handle));
+    EXPECT_FALSE(server.pool.Send(handle, Packet(0x0101, {})));
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    EXPECT_TRUE(ServerClosed(client));
+    const std::scoped_lock lock{server.events.mutex};
+    EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::Requested});
+}
+
+// 상대가 받지 않으면 보낼 줄이 상한을 넘고 SendOverflow 로 끊긴다. 자리도 비어 다시 쓸 수 있다(걸린 송신을 취소한다).
+// 보내는 중에 끊긴 자리를 다시 쓴 새 연결도 보낼 수 있다(송신 상태를 비웠다).
+TEST(SessionPool, SlowReceiverOverflowDisconnects)
+{
+    Server server{1, Network::MaxPacketSize, std::size_t{64} * 1024}; // 자리 하나: 새 연결이 같은 자리를 쓴다
+    const auto client = Connect(server.listener->Port());             // 받지 않는다
+    ASSERT_TRUE(WaitUntil([&] { return server.HandleCount() == 1; }));
+    const auto handle = *server.HandleAt(0);
+    const auto packet = Packet(0x0101, std::vector<std::byte>(1000));
+    auto sent = std::size_t{};
+    while (sent < 1'000'000 && server.pool.Send(handle, packet)) // 커널 버퍼가 차면 걸린 송신이 끝나지 않아 줄이 쌓인다
+    {
+        ++sent;
+    }
+    EXPECT_LT(sent, 1'000'000u);
+    EXPECT_FALSE(server.pool.IsConnected(handle));
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    ASSERT_TRUE(WaitUntil([&] { return server.pool.UsedCount() == 0; }));
+    {
+        const std::scoped_lock lock{server.events.mutex};
+        EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::SendOverflow});
+    }
+
+    const auto next = Connect(server.listener->Port());
+    ASSERT_TRUE(WaitUntil([&] { return server.HandleCount() == 2; }));
+    const auto reused = *server.HandleAt(1);
+    EXPECT_EQ(reused.index, handle.index);
+    const auto hello = Packet(0x0102, Body({7}));
+    EXPECT_TRUE(server.pool.Send(reused, hello));
+    EXPECT_EQ(RecvExactly(next, hello.size()), hello);
 }
