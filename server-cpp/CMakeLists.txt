@@ -316,5 +316,14 @@ add_executable(ZoneServer
 target_link_libraries(ZoneServer PRIVATE Messaging)
 set_target_properties(ZoneServer PROPERTIES FOLDER ZoneServer)
 
+# ======== 확인용 도구 ========
+
+# ---- EchoClient: 에코 부하 클라이언트(performance.html 계획 I ①). C# server-cs/Tools/EchoClient 와 같은 측정 방식
+add_executable(EchoClient
+    Tools/EchoClient/main.cpp
+)
+target_link_libraries(EchoClient PRIVATE Network Metrics ws2_32) # ws2_32: 막히는 connect()(Connector 가 생기면 뺀다)
+set_target_properties(EchoClient PROPERTIES FOLDER Tools/EchoClient)
+
 # VS로 열면 ZoneServer가 시작 프로젝트(F5로 실행할 대상)
 set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT ZoneServer)
