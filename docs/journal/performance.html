@@ -1033,7 +1033,7 @@ static Action ToJob(Action&lt;Envelope&gt; h, Envelope e)
 </div>
 <ul>
 <li><b>가설(확인 전):</b> 에코 처리량 차이는 작다. I/O 한 번(시스템 호출, µs 단위)이 원자 연산(ns 단위)보다 훨씬 비싸서다. 차이가 나는 곳은 I/O 바깥이다. 접속·끊김마다 생기는 할당(A만 있다)과, 브로드캐스트처럼 로직이 세션을 많이 참조하는 곳(A는 <code>lock()</code>, C는 세대 비교)이다.</li>
-<li><b>방법:</b> 같은 <code>Session</code> 사용법 위에 두 구현을 둔다. ⑤의 <code>EchoClient</code>로 ①②를, 마이크로 벤치로 ③을 잰다. ④는 테스트로 본다. 디버그에서 MSVC AddressSanitizer(<code>/fsanitize=address</code>)로 use-after-free를 잡을 수 있는지도 확인한다(아직 써 보지 않았다).</li>
+<li><b>방법:</b> 같은 <code>Session</code> 사용법 위에 두 구현을 둔다. <s>⑤의 <code>EchoClient</code>로 ①②를</s> 한 프로세스 에코 벤치(서버와 클라이언트 스레드를 한 프로그램에, loopback)로 ①②를, 마이크로 벤치로 ③을 잰다(2026-11-29 바뀜: 게임 서버·패킷이 아직 없어 별도 클라이언트를 만들어도 에코뿐이다. BotServer 게임 시나리오나 실제 클라이언트가 생기면 다시 잰다, PROGRESS "나중에"). ④는 테스트로 본다. 디버그에서 MSVC AddressSanitizer(<code>/fsanitize=address</code>)로 use-after-free를 잡을 수 있는지도 확인한다(아직 써 보지 않았다).</li>
 <li><b>고르는 기준:</b> ①의 차이가 5% 안이면 ④를 더 확실히 막고 더 단순한 쪽을 고른다. ②나 ③에서 한쪽이 2배 이상 빠르면 그쪽을 고른다. 결과는 결정 기록과 이 문서의 사례로 옮긴다.</li>
 <li><b>면접 답의 뼈대:</b> "완료 통지가 올 때까지 세션을 살려 두는 방법(참조 카운트)과 지우지 않고 세대로 막는 방법이 있다. 둘 다 만들어 쟀고, 결과는 …"</li>
 </ul>
