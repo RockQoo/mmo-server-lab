@@ -43,6 +43,8 @@
 | Metrics | `LatencyHistogram`, `HistogramSnapshot` | 있음(16 미만은 정확, 그 위는 2의 거듭제곱 구간마다 16칸, 528칸, 오차 6.25% 이하. `Record`, `Snapshot`, `SnapshotAndReset`) | 있음(같은 칸 나누기, `Interlocked`. `HistogramSnapshot` 은 `readonly record struct`. 기록은 BCL `Histogram<long>`(ns) → `MetricsCollector` 가 이 칸에 넣음) | 같은 값 → 같은 칸 번호(두 언어 테스트로 확인, 100만 ns → 270번)라 두 언어의 p99 를 그대로 비교한다. BCL `Histogram<T>` 은 분위수를 계산하지 않아 C#도 직접 만듦 |
 | Metrics | `ScopedTimer` | 있음(`steady_clock`, 소멸자에서 `LatencyHistogram::Record`) | 있음(`readonly struct`, `IDisposable`, `Stopwatch.GetTimestamp` 차이를 ns 로, `Histogram<long>.Record`) | 블록 하나의 시간을 잰다(스코프/`using`). C#은 `TimeSpan`(100ns 단위)을 거치지 않는다 |
 | Metrics | `MetricsReporter` | 있음(`Add(name, MetricCounter&)`, `Add(name, LatencyHistogram&)`, `Report(now)`) | 있음(`AddCounter(name)`, `AddHistogram(name)`, `Report()`, 시계는 `TimeProvider`) | 같은 역할, 같은 줄: `tick.latency=[n=600 p50=812.0us p99=3.10ms max=12.00ms] packets.received=1200/s`. 글만 만들고 로거는 모른다(서버가 `Scheduler.Every(10s)` 로 불러 자기 카테고리로 남긴다). C#은 이름으로 모으므로 종류별 `Add` 로 나눴다 |
+| Network | `PacketHeader` | 있음(구조체 `{size, id}` + `ReadPacketHeader`/`WritePacketHeader`, `memcpy`) | 있음(`readonly record struct` + `Read`/`Write`, BCL `BinaryPrimitives`) | 같은 바이트: `[u16 크기(머리 포함)][u16 ID]` 리틀 엔디안 4바이트(`testdata/bytes/packets.hex`) |
+| Network | `PacketFramer`, `FrameStatus`, `Frame` | 있음(`Next(span)` → `Frame{status, header, body span}`, 헤더 인라인) | 있음(`Next(ReadOnlySequence<byte>)` → `Frame`, PipeReader 가 넘기는 여러 조각 그대로, 머리가 조각 경계에 걸치면 스택에 모아 읽음) | 같은 역할: 상태 없이 맨 앞 패킷 하나. NeedMore / TooSmall / TooLarge(본문을 기다리지 않고 거절), 연결마다 상한. 남은 바이트는 C++ 은 수신 버퍼, C# 은 PipeReader 가 든다 |
 
 ## 한쪽에만 있는 것
 

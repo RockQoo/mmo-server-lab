@@ -31,6 +31,12 @@
   <Folder Name="/Core/Log/Tests/">
     <Project Path="Core/Log/Tests/Log.Tests.csproj" />
   </Folder>
+  <Folder Name="/Core/Network/">
+    <Project Path="Core/Network/Network.csproj" />
+  </Folder>
+  <Folder Name="/Core/Network/Tests/">
+    <Project Path="Core/Network/Tests/Network.Tests.csproj" />
+  </Folder>
   <Folder Name="/Bench/">
     <Project Path="Bench/Bench.csproj" />
   </Folder>

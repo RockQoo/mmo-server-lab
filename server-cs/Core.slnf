@@ -6,6 +6,7 @@
                                       "Core\\Log\\Log.csproj",
                                       "Core\\Messaging\\Messaging.csproj",
                                       "Core\\Metrics\\Metrics.csproj",
+                                      "Core\\Network\\Network.csproj",
                                       "Core\\Scheduling\\Scheduling.csproj"
                                   ]
                  }
