@@ -164,7 +164,7 @@ td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-n
 <li><a href="#c14">크래시 덤프: 덤프 전용 스레드가 쓴다</a></li>
 <li><a href="#c15">타이머 자료구조: TimerHeap vs TimerWheel</a></li>
 <li><a href="#c16">카운터 하나를 여러 스레드가 올리면 느려졌다 → 칸 나누기</a></li>
-<li><a href="#plan">앞으로 할 것 A~F</a></li>
+<li><a href="#plan">앞으로 할 것 A~I</a></li>
 <li><a href="#talk">면접용 정리</a></li>
 </ol>
 
@@ -991,6 +991,51 @@ static Action ToJob(Action&lt;Envelope&gt; h, Envelope e)
 <li><b>가설(확인 전):</b> C++은 직접 짠 UTF-8 검사(<code>Base/Utf8</code>)를 바이트마다 돌고, C# BCL <code>Utf8.IsValid</code>는 SIMD로 여러 바이트를 한 번에 본다. 다른 차이(문자열 할당)는 두 언어 모두 있다.</li>
 <li><b>방법:</b> 검사만 떼어 두 언어로 길이별(16, 96, 1000자)로 잰다. ASCII만이면 8·16바이트씩 최상위 비트만 보는 빠른 길로 충분한지 본다. 안전(잘못된 UTF-8 거절)은 그대로 둔다.</li>
 <li><b>합격선:</b> Chat 읽기 C++ 30ns 이하(C# 수준).</li>
+</ul>
+</div>
+
+<div class="card plan" id="plan-i">
+<div class="case-head"><h3>I. 세션 수명: <code>shared_ptr</code> vs 세션 풀 + 세대 핸들 (R&amp;D)</h3><span class="tag plan">Network ② · 면접 핵심</span></div>
+<p><b>문제.</b> IOCP는 I/O를 걸면 OS가 그 <code>OVERLAPPED</code>와 버퍼를 <strong>완료될 때까지</strong> 쥐고 있다. 그 사이 연결이 끊겨 세션을 지우면, 나중에 온 완료 통지가 지워진 메모리를 가리킨다(use-after-free → 크래시, 또는 다른 데이터를 망가뜨림). 게임 로직(Lane)이 들고 있던 세션에 늦게 보내는 경우도 같다. 지운 자리에 새 세션이 들어왔다면 <strong>엉뚱한 사람에게</strong> 패킷이 간다(ABA).</p>
+<div class="diagram">
+<svg viewBox="0 0 960 300" role="img" aria-label="문제: 수신을 걸어 둔 채 세션을 지우면 늦게 온 완료가 지워진 메모리를 가리킨다. A는 걸어 둔 I/O마다 참조를 쥐어 마지막 완료 뒤에 지운다. C는 슬롯을 미리 만들어 두고 끊기면 세대를 올려 옛 핸들을 거절하며, 걸린 I/O가 0이 되면 슬롯을 다시 쓴다">
+<defs><marker id="arrowI" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="d-t" x="20" y="22" font-weight="600">문제: 걸어 둔 I/O보다 세션이 먼저 사라진다</text>
+<rect class="d-buf" x="20" y="34" width="150" height="30" rx="4"/><text class="d-m" x="95" y="54" text-anchor="middle">WSARecv 걸기</text>
+<rect class="d-buf" x="190" y="34" width="150" height="30" rx="4"/><text class="d-m" x="265" y="54" text-anchor="middle">상대가 끊음</text>
+<rect class="d-warn" x="360" y="34" width="150" height="30" rx="4"/><text class="d-m" x="435" y="54" text-anchor="middle">delete session</text>
+<rect class="d-warn" x="530" y="34" width="210" height="30" rx="4"/><text class="d-m" x="635" y="54" text-anchor="middle">완료 통지 → 지워진 메모리</text>
+<path d="M170,49 L188,49" stroke="var(--muted)" stroke-width="1.5" fill="none" marker-end="url(#arrowI)"/>
+<path d="M340,49 L358,49" stroke="var(--muted)" stroke-width="1.5" fill="none" marker-end="url(#arrowI)"/>
+<path d="M510,49 L528,49" stroke="var(--muted)" stroke-width="1.5" fill="none" marker-end="url(#arrowI)"/>
+<text class="d-m" x="760" y="46">+ Lane이 늦게 Send: 그 자리에</text>
+<text class="d-m" x="760" y="62">새 세션이면 남에게 간다(ABA)</text>
+
+<text class="d-t" x="20" y="104" font-weight="600">A. std::shared_ptr&lt;Session&gt;</text>
+<rect class="d-cpp" x="20" y="116" width="440" height="80" rx="6"/>
+<text class="d-m" x="34" y="138">걸어 둔 I/O마다 shared_ptr 한 개를 쥔다(OVERLAPPED 옆에)</text>
+<text class="d-m" x="34" y="156">완료를 처리하면 놓는다 → 마지막 참조가 사라질 때 소멸</text>
+<text class="d-m" x="34" y="174">로직은 weak_ptr::lock() 으로 "아직 살아 있나" 확인</text>
+<text class="d-m" x="34" y="190">비용: I/O마다 원자 증감 2번, 세션마다 할당, 소멸은 아무 스레드</text>
+
+<text class="d-t" x="500" y="104" font-weight="600">C. 세션 풀 + SessionHandle(번호, 세대)</text>
+<rect class="d-ok" x="500" y="116" width="440" height="80" rx="6"/>
+<text class="d-m" x="514" y="138">슬롯을 최대 동접만큼 미리 만든다. 지우지 않는다</text>
+<text class="d-m" x="514" y="156">끊기면 세대 +1 → 옛 핸들(번호, 옛 세대)은 거절</text>
+<text class="d-m" x="514" y="174">걸린 I/O 수(원자 하나)가 0이 되면 슬롯을 다시 쓴다</text>
+<text class="d-m" x="514" y="190">비용: 고정 메모리, 동접 상한. 핸들은 8바이트 값이라 메시지에 그냥 담긴다</text>
+
+<text class="d-t" x="20" y="232" font-weight="600">잴 것</text>
+<text class="d-m" x="20" y="252">① 에코 처리량·지연 p99(연결 N:M) ② 접속·끊김 폭풍(초당 수천) ③ 브로드캐스트: 1000명에게 보낼 때 참조 얻기 비용</text>
+<text class="d-m" x="20" y="270">④ 안전: 끊긴 직후 Send, 슬롯 재사용 뒤 옛 핸들 Send, 완료와 끊김이 겹칠 때 → 크래시·오배송 0</text>
+<text class="d-m" x="20" y="288">C#: GC가 수명을 맡아 use-after-free는 없다. 끊긴 세션에 보내기·재사용(②④)은 같은 문제라 같은 테스트를 둔다</text>
+</svg>
+</div>
+<ul>
+<li><b>가설(확인 전):</b> 에코 처리량 차이는 작다. I/O 한 번(시스템 호출, µs 단위)이 원자 연산(ns 단위)보다 훨씬 비싸서다. 차이가 나는 곳은 I/O 바깥이다. 접속·끊김마다 생기는 할당(A만 있다)과, 브로드캐스트처럼 로직이 세션을 많이 참조하는 곳(A는 <code>lock()</code>, C는 세대 비교)이다.</li>
+<li><b>방법:</b> 같은 <code>Session</code> 사용법 위에 두 구현을 둔다. ⑤의 <code>EchoClient</code>로 ①②를, 마이크로 벤치로 ③을 잰다. ④는 테스트로 본다. 디버그에서 MSVC AddressSanitizer(<code>/fsanitize=address</code>)로 use-after-free를 잡을 수 있는지도 확인한다(아직 써 보지 않았다).</li>
+<li><b>고르는 기준:</b> ①의 차이가 5% 안이면 ④를 더 확실히 막고 더 단순한 쪽을 고른다. ②나 ③에서 한쪽이 2배 이상 빠르면 그쪽을 고른다. 결과는 결정 기록과 이 문서의 사례로 옮긴다.</li>
+<li><b>면접 답의 뼈대:</b> "완료 통지가 올 때까지 세션을 살려 두는 방법(참조 카운트)과 지우지 않고 세대로 막는 방법이 있다. 둘 다 만들어 쟀고, 결과는 …"</li>
 </ul>
 </div>
 
