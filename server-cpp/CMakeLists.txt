@@ -218,6 +218,9 @@ add_library(Network STATIC
     Core/Network/RecvBuffer.h
     Core/Network/Session.cpp
     Core/Network/Session.h
+    Core/Network/SessionHandle.h
+    Core/Network/SessionSlotTable.cpp
+    Core/Network/SessionSlotTable.h
     Core/Network/Socket.cpp
     Core/Network/Socket.h
 )
@@ -229,6 +232,7 @@ add_executable(NetworkTests
     Core/Network/Tests/ListenerTest.cpp
     Core/Network/Tests/PacketFramerTest.cpp
     Core/Network/Tests/RecvBufferTest.cpp
+    Core/Network/Tests/SessionSlotTableTest.cpp
     Core/Network/Tests/SessionTest.cpp
 )
 target_link_libraries(NetworkTests PRIVATE Network GTest::gtest_main ws2_32) # ws2_32: 테스트 쪽 클라이언트 소켓
