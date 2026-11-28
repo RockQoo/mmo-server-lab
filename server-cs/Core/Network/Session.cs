@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Net.Sockets;
 
@@ -6,10 +7,11 @@ namespace Network;
 
 public enum DisconnectReason
 {
-    Closed,    // 상대가 연결을 닫았다
-    Requested, // 이쪽에서 Disconnect() 를 불렀다
-    BadPacket, // 패킷 크기가 이상하다(너무 작거나 상한보다 큼)
-    Error,     // 소켓 오류(socketError 에 SocketError)
+    Closed,       // 상대가 연결을 닫았다
+    Requested,    // 이쪽에서 Disconnect() 를 불렀다
+    BadPacket,    // 패킷 크기가 이상하다(너무 작거나 상한보다 큼)
+    Error,        // 소켓 오류(socketError 에 SocketError)
+    SendOverflow, // 보낼 줄이 상한을 넘었다(상대가 받지 않는다)
 }
 
 // 서버가 구현한다. 모든 세션이 같은 객체를 쓴다. C++ SessionEvents 와 같은 역할(C# 관례대로 I 접두사).
@@ -21,40 +23,59 @@ public interface ISessionEvents
     void OnDisconnected(Session session, DisconnectReason reason, SocketError socketError);
 }
 
-// 연결 하나. 받은 바이트를 패킷으로 잘라 OnPacket 을 부르고, 끊기면 OnDisconnected 를 한 번 부른다. C++ Network::Session 과
-// 같은 역할이다(지금은 수신만).
+// 연결 하나. 받은 바이트를 패킷으로 잘라 OnPacket 을 부르고, Send 로 패킷을 보내고, 끊기면 OnDisconnected 를 한 번 부른다.
+// C++ Network::Session 과 같은 역할이다.
 //
 // C++ 과 다른 점(C# 답게)
-//   - 수명은 GC 가 맡는다: 수신 루프 Task 가 세션을 붙잡고 있어, 끊긴 완료가 지워진 메모리를 가리키는 일이 없다. 그래서 C# 은
-//     세션 수명 R&D(performance.html 계획 I) 대상이 아니다. "끊긴 세션에 보내기"는 IsConnected 로 막는다(송신 조각).
+//   - 수명은 GC 가 맡는다: 수신·송신 루프 Task 가 세션을 붙잡고 있어, 끊긴 완료가 지워진 메모리를 가리키는 일이 없다. 그래서
+//     C# 은 세션 수명 R&D(performance.html 계획 I) 대상이 아니다.
 //   - 수신은 System.IO.Pipelines: PipeReader 가 버퍼를 관리하고, 덜 온 바이트를 들고 있다(C++ 은 RecvBuffer).
+//   - 송신도 Pipe: Send 가 Pipe.Writer 에 복사하고, 송신 루프가 Pipe.Reader 에서 쌓인 것을 꺼내 한 번에 보낸다(C++ 은 두 벡터
+//     교체 + WSASend 하나). 버퍼는 Pipe 가 풀에서 빌린다.
 //
 //     var session = Session.Start(socket, events);
+//     session.Send(packet);   // 머리까지 쓴 완성 패킷. 어느 스레드에서든
 //     session.Disconnect();   // 어느 스레드에서든. 끊김은 OnDisconnected 로 알린다
 //
 // 한 세션의 이벤트는 한 번에 하나씩, 받은 순서대로 스레드 풀에서 돈다. 이벤트가 예외를 던지면 프로세스를 끝낸다(Lane 과 같은 규칙).
+// Disconnect 는 바로 끊는다: 보낼 줄에 남은 것은 버린다(다 보내고 끊기는 나중에 추가).
 public sealed class Session
 {
+    public const int DefaultMaxSendQueueBytes = 256 * 1024; // 패킷 최대(64KB)의 4배
+
     private readonly ISessionEvents _events;
     private readonly PacketFramer _framer;
+    private readonly Socket _socket;
     private readonly PipeReader _reader;
+    // 상한은 아래 _queuedBytes 로 직접 센다. Pipe 의 상한(pauseWriterThreshold)을 쓰면 FlushAsync 가 기다리게 되어 Send 가
+    // 동기 함수로 남을 수 없다.
+    private readonly Pipe _sendPipe = new(new PipeOptions(pauseWriterThreshold: 0, resumeWriterThreshold: 0,
+                                                          useSynchronizationContext: false));
+    private readonly Lock _sendLock = new(); // _sendPipe.Writer 는 한 번에 하나만 쓴다
+    private readonly int _maxSendQueueBytes;
+    private long _queuedBytes; // Send 가 넣고 송신 루프가 아직 보내지 못한 바이트
     private int _disconnecting;
-    private int _requested;
+    private long _closeCause; // 처음 끊은 쪽: 아래 32비트 = 이유 + 1(0 = 없음), 위 32비트 = SocketError
 
-    private Session(Socket socket, ISessionEvents events, int maxPacketSize)
+    private Session(Socket socket, ISessionEvents events, int maxPacketSize, int maxSendQueueBytes)
     {
         _events = events;
         _framer = new PacketFramer(maxPacketSize);
+        _socket = socket;
         _reader = PipeReader.Create(new NetworkStream(socket, ownsSocket: true));
+        _maxSendQueueBytes = maxSendQueueBytes;
     }
 
     // maxPacketSize: 이 연결의 최대 패킷(머리 포함). 클라이언트 연결은 작게 둘 수 있다.
-    public static Session Start(Socket socket, ISessionEvents events, int maxPacketSize = PacketHeader.MaxPacketSize)
+    // maxSendQueueBytes: 보내지 못하고 쌓인 바이트 상한. 넘으면 SendOverflow 로 끊는다.
+    public static Session Start(Socket socket, ISessionEvents events, int maxPacketSize = PacketHeader.MaxPacketSize,
+                                int maxSendQueueBytes = DefaultMaxSendQueueBytes)
     {
         ArgumentNullException.ThrowIfNull(socket);
         ArgumentNullException.ThrowIfNull(events);
-        var session = new Session(socket, events, maxPacketSize);
+        var session = new Session(socket, events, maxPacketSize, maxSendQueueBytes);
         _ = session.ReceiveLoop(); // 루프 Task 가 세션을 붙잡는다. 예외는 루프 안에서 모두 처리한다
+        _ = session.SendLoop();
         return session;
     }
 
@@ -62,12 +83,45 @@ public sealed class Session
 
     // 연결을 끊는다. 기다리던 수신을 깨우고, 수신 루프가 OnDisconnected(Requested) 를 부른다.
     // 어느 스레드에서든(OnPacket 안에서도) 불러도 되고 두 번 불러도 된다.
-    public void Disconnect()
+    public void Disconnect() => Close(DisconnectReason.Requested, SocketError.Success);
+
+    // 완성 패킷(머리 포함, 머리의 크기 = packet.Length)을 보낼 줄에 복사한다. 어느 스레드에서든(OnPacket 안에서도) 불러도 된다.
+    // 끊겼거나 끊기는 중이면 false(보내지 않는다). 상한을 넘으면 SendOverflow 로 끊고 false.
+    public bool Send(ReadOnlySpan<byte> packet)
     {
-        Volatile.Write(ref _requested, 1);
+        if (packet.Length < PacketHeader.HeaderSize || PacketHeader.Read(packet).Size != packet.Length)
+        {
+            throw new ArgumentException("Send takes a complete packet (header size == packet.Length)", nameof(packet));
+        }
+        lock (_sendLock)
+        {
+            if (!IsConnected)
+            {
+                return false;
+            }
+            if (Interlocked.Read(ref _queuedBytes) + packet.Length <= _maxSendQueueBytes)
+            {
+                _sendPipe.Writer.Write(packet);
+                Interlocked.Add(ref _queuedBytes, packet.Length);
+                var flush = _sendPipe.Writer.FlushAsync(); // 상한을 껐으므로 기다리지 않고 바로 끝난다
+                Debug.Assert(flush.IsCompletedSuccessfully, "send pipe flush must complete synchronously");
+                _ = flush.Result;
+                return true;
+            }
+        }
+        Close(DisconnectReason.SendOverflow, SocketError.Success);
+        return false;
+    }
+
+    // 끊긴 이유를 처음 한 번만 적고(먼저 끊은 쪽이 이긴다) 기다리던 수신·송신을 깨운다.
+    private void Close(DisconnectReason reason, SocketError socketError)
+    {
+        var cause = ((long)socketError << 32) | (uint)((int)reason + 1);
+        Interlocked.CompareExchange(ref _closeCause, cause, 0);
         if (Interlocked.Exchange(ref _disconnecting, 1) == 0)
         {
             _reader.CancelPendingRead();
+            _sendPipe.Reader.CancelPendingRead();
         }
     }
 
@@ -90,11 +144,19 @@ public sealed class Session
             error = ex.SocketErrorCode;
         }
         Interlocked.Exchange(ref _disconnecting, 1);
-        if (Volatile.Read(ref _requested) == 1)
+        if (Interlocked.Read(ref _closeCause) is var cause and not 0)
         {
-            (reason, error) = (DisconnectReason.Requested, SocketError.Success);
+            (reason, error) = ((DisconnectReason)((int)(cause & 0xFFFF_FFFF) - 1), (SocketError)(int)(cause >> 32));
         }
-        await _reader.CompleteAsync().ConfigureAwait(false); // 스트림과 소켓을 닫는다(ownsSocket)
+        lock (_sendLock)
+        {
+#pragma warning disable CA1849 // 동기 Complete: lock 안이라 await 할 수 없고, 메모리 Pipe 의 Complete 는 막지 않는다
+            _sendPipe.Writer.Complete(); // 이 뒤로 Send 는 쓰지 않는다(IsConnected 가 false)
+#pragma warning restore CA1849
+        }
+        _sendPipe.Reader.CancelPendingRead();
+        // 스트림과 소켓을 닫는다(ownsSocket). 보내는 중이던 SendAsync 도 이것으로 깨어난다(C++ Finish 의 CancelIoEx 역할)
+        await _reader.CompleteAsync().ConfigureAwait(false);
         try
         {
             _events.OnDisconnected(this, reason, error);
@@ -159,8 +221,49 @@ public sealed class Session
             buffer = buffer.Slice(frame.Header.Size);
             if (!IsConnected)
             {
-                return DisconnectReason.Requested; // OnPacket 안에서 Disconnect: 남은 패킷은 버린다
+                return DisconnectReason.Requested; // OnPacket 안에서 끊김: 남은 패킷은 버린다
             }
         }
+    }
+
+    // 보낼 줄에 쌓인 것을 꺼내 보낸다. 끊기면 끝난다(OnDisconnected 는 수신 루프가 부른다).
+    private async Task SendLoop()
+    {
+        var reader = _sendPipe.Reader;
+        try
+        {
+            while (true)
+            {
+                var result = await reader.ReadAsync().ConfigureAwait(false);
+                if (result.IsCanceled || !IsConnected)
+                {
+                    break;
+                }
+                var buffer = result.Buffer;
+                foreach (var segment in buffer)
+                {
+                    var rest = segment;
+                    while (!rest.IsEmpty) // 일부만 보냈으면 남은 것을 다시 보낸다
+                    {
+                        rest = rest[await _socket.SendAsync(rest, SocketFlags.None).ConfigureAwait(false)..];
+                    }
+                }
+                Interlocked.Add(ref _queuedBytes, -buffer.Length);
+                reader.AdvanceTo(buffer.End);
+                if (result.IsCompleted)
+                {
+                    break;
+                }
+            }
+        }
+        catch (SocketException ex)
+        {
+            Close(DisconnectReason.Error, ex.SocketErrorCode); // 끊는 중이면 이유는 이미 적혀 있다
+        }
+        catch (ObjectDisposedException)
+        {
+            // 수신 루프가 소켓을 닫았다(끊는 중)
+        }
+        await reader.CompleteAsync().ConfigureAwait(false);
     }
 }
