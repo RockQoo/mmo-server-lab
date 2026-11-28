@@ -45,6 +45,7 @@
 | Metrics | `MetricsReporter` | 있음(`Add(name, MetricCounter&)`, `Add(name, LatencyHistogram&)`, `Report(now)`) | 있음(`AddCounter(name)`, `AddHistogram(name)`, `Report()`, 시계는 `TimeProvider`) | 같은 역할, 같은 줄: `tick.latency=[n=600 p50=812.0us p99=3.10ms max=12.00ms] packets.received=1200/s`. 글만 만들고 로거는 모른다(서버가 `Scheduler.Every(10s)` 로 불러 자기 카테고리로 남긴다). C#은 이름으로 모으므로 종류별 `Add` 로 나눴다 |
 | Network | `PacketHeader` | 있음(구조체 `{size, id}` + `ReadPacketHeader`/`WritePacketHeader`, `memcpy`) | 있음(`readonly record struct` + `Read`/`Write`, BCL `BinaryPrimitives`) | 같은 바이트: `[u16 크기(머리 포함)][u16 ID]` 리틀 엔디안 4바이트(`testdata/bytes/packets.hex`) |
 | Network | `PacketFramer`, `FrameStatus`, `Frame` | 있음(`Next(span)` → `Frame{status, header, body span}`, 헤더 인라인) | 있음(`Next(ReadOnlySequence<byte>)` → `Frame`, PipeReader 가 넘기는 여러 조각 그대로, 머리가 조각 경계에 걸치면 스택에 모아 읽음) | 같은 역할: 상태 없이 맨 앞 패킷 하나. NeedMore / TooSmall / TooLarge(본문을 기다리지 않고 거절), 연결마다 상한. 남은 바이트는 C++ 은 수신 버퍼, C# 은 PipeReader 가 든다 |
+| Network | `IocpCore`, `IoOperation` | 있음(완료 포트 1 + 스레드 N, `GetQueuedCompletionStatusEx` 64개씩, I/O 하나 = `IoOperation`(OVERLAPPED 자리 + 처리 함수 + 주인)) | **없음** | 아래 참고 |
 
 ## 한쪽에만 있는 것
 
@@ -53,6 +54,12 @@
 종류가 다른 ID끼리 섞이지 않게 하는 정수 ID 템플릿(`using PlayerId = StrongId<struct PlayerTag>`). 생성자는 explicit, 같은 Tag끼리만 비교한다. 비용은 정수와 같다.
 
 C#에 만들지 않는 이유: C#의 `using` 별칭은 진짜 타입이 아니라 프로젝트 안의 약칭이라 디버거·에러·로그에 `StrongId<RuidTag>`로 보이고, ID 전용 멤버(`id.Realm`)를 둘 수 없다. 그래서 C#은 ID마다 `readonly record struct`(같음 비교·해시가 박싱 없이 자동)를 두고, 콘텐츠 ID는 CodeGen이 같은 모양으로 만든다(2026-11-26 결정).
+
+### `IocpCore`, `IoOperation` (C++만)
+
+완료 포트 하나와 그 완료를 꺼내 처리하는 스레드 N개. I/O 하나는 `IoOperation`(OS 의 OVERLAPPED 자리 + 처리 함수 포인터 + 주인 포인터)이고, 완료되면 IOCP 스레드가 그 처리 함수를 부른다. `IocpCore` 는 세션 종류를 몰라서 세션 수명 방식(performance.html 계획 I)과 상관없이 쓴다. Windows 타입은 헤더에 넣지 않는다.
+
+C# 에 만들지 않는 이유: .NET 런타임이 소켓 비동기 I/O 의 완료를 스레드 풀(Windows 에서는 IOCP)로 이미 처리한다. C# 은 `Socket` 의 async 메서드와 System.IO.Pipelines 를 쓴다.
 
 ### `RwLocked<T>` (C++만)
 

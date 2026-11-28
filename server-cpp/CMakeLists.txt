@@ -205,16 +205,19 @@ if(MSVC)
 endif()
 gtest_discover_tests(MemoryTests EXTRA_ARGS --gtest_catch_exceptions=0)
 
-# ---- Network: 패킷 머리(PacketHeader), 바이트 흐름 → 패킷 자르기(PacketFramer). 지금은 헤더만이라 INTERFACE.
-# IOCP(.cpp)가 들어오면 STATIC 으로 바꾼다.
-add_library(Network INTERFACE
+# ---- Network: 패킷 머리(PacketHeader), 바이트 흐름 → 패킷 자르기(PacketFramer), IOCP 완료 포트 + 스레드(IocpCore).
+# Windows 전용 코드는 .cpp 안에만 둔다(헤더는 std 만).
+add_library(Network STATIC
+    Core/Network/IocpCore.cpp
+    Core/Network/IocpCore.h
     Core/Network/PacketFramer.h
     Core/Network/PacketHeader.h
 )
-target_link_libraries(Network INTERFACE Base)
+target_link_libraries(Network PUBLIC Base PRIVATE ntdll) # ntdll: RtlNtStatusToDosError(완료 결과 → 오류 번호)
 set_target_properties(Network PROPERTIES FOLDER Core/Network)
 
 add_executable(NetworkTests
+    Core/Network/Tests/IocpCoreTest.cpp
     Core/Network/Tests/PacketFramerTest.cpp
 )
 target_link_libraries(NetworkTests PRIVATE Network GTest::gtest_main)
