@@ -71,6 +71,13 @@ namespace
                 const std::scoped_lock lock{mutex};
                 packets.push_back({header.id, {body.begin(), body.end()}});
             }
+            if (echo)
+            {
+                auto packet = std::vector<std::byte>(Network::PacketHeaderSize);
+                Network::WritePacketHeader(std::span{packet}.first<Network::PacketHeaderSize>(), header);
+                packet.insert(packet.end(), body.begin(), body.end());
+                EXPECT_TRUE(session.Send(packet));
+            }
             if (header.id == disconnectOnId)
             {
                 session.Disconnect();
@@ -95,18 +102,20 @@ namespace
         std::atomic<uint32_t> disconnectCount{};
         uint16_t disconnectOnId{}; // 이 ID 패킷을 받으면 OnPacket 안에서 Disconnect(0 = 안 끊음. 테스트 패킷 ID 는
                                    // 0x0100 부터)
+        bool echo{};               // 받은 패킷을 그대로 Send 로 돌려준다
     };
 
     // 엔진 + Listener. 받은 연결마다 Session 을 시작하고 weak_ptr 만 남긴다(세션은 걸어 둔 수신이 살려 둔다: A안).
     struct Server
     {
-        explicit Server(const std::size_t maxPacketSize = Network::MaxPacketSize)
+        explicit Server(const std::size_t maxPacketSize = Network::MaxPacketSize,
+                        const std::size_t maxSendQueueBytes = Network::DefaultMaxSendQueueBytes)
         {
             auto opened = Listener::Open(engine, "127.0.0.1", 0,
-                                         [this, maxPacketSize](Socket socket)
+                                         [this, maxPacketSize, maxSendQueueBytes](Socket socket)
                                          {
-                                             auto session =
-                                                 Session::Start(engine, std::move(socket), events, maxPacketSize);
+                                             auto session = Session::Start(engine, std::move(socket), events,
+                                                                           maxPacketSize, maxSendQueueBytes);
                                              EXPECT_TRUE(session.has_value()) << (session ? "" : session.error());
                                              if (session)
                                              {
@@ -188,6 +197,26 @@ namespace
         ASSERT_EQ(send(static_cast<SOCKET>(client.Native()), reinterpret_cast<const char*>(bytes.data()),
                        static_cast<int32_t>(bytes.size()), 0),
                   static_cast<int32_t>(bytes.size()));
+    }
+
+    // 정확히 size 바이트를 받는다(서버가 닫거나 오류면 받은 데까지)
+    std::vector<std::byte> RecvExactly(const Socket& client, const std::size_t size)
+    {
+        auto bytes = std::vector<std::byte>(size);
+        auto received = std::size_t{};
+        while (received < size)
+        {
+            const auto got =
+                recv(static_cast<SOCKET>(client.Native()), reinterpret_cast<char*>(bytes.data() + received),
+                     static_cast<int32_t>(size - received), 0);
+            if (got <= 0)
+            {
+                bytes.resize(received);
+                break;
+            }
+            received += static_cast<std::size_t>(got);
+        }
+        return bytes;
     }
 
     // 서버가 연결을 닫았는지(recv 가 0 또는 오류)
@@ -353,4 +382,103 @@ TEST(Session, ManyClientsConcurrently)
     EXPECT_EQ(server.events.packetCount.load(), Clients * PerClient);
     ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == Clients; }));
     EXPECT_TRUE(WaitUntil([&] { return server.AllSessionsGone(); }));
+}
+
+// OnPacket 안에서 Send(에코): 보낸 바이트가 순서대로 그대로 돌아온다.
+TEST(Session, EchoesPacketsInOrder)
+{
+    Server server;
+    server.events.echo = true;
+    const auto client = Connect(server.listener->Port());
+    auto bytes = std::vector<std::byte>{};
+    for (auto i = int32_t{0}; i < 50; ++i)
+    {
+        const auto packet =
+            Packet(static_cast<uint16_t>(0x0100 + i), std::vector<std::byte>(static_cast<std::size_t>(i)));
+        bytes.insert(bytes.end(), packet.begin(), packet.end());
+    }
+    Send(client, bytes);
+    EXPECT_EQ(RecvExactly(client, bytes.size()), bytes);
+}
+
+// 여러 스레드가 한 세션에 동시에 Send: 빠짐없이 도착하고, 스레드마다 보낸 순서가 지켜진다.
+TEST(Session, ConcurrentSendsArriveComplete)
+{
+    constexpr auto Threads = std::size_t{4};
+    constexpr auto PerThread = std::size_t{5000};
+    Server server;
+    const auto client = Connect(server.listener->Port());
+    ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 1; }));
+    const auto session = server.SessionAt(0);
+    {
+        std::vector<std::jthread> senders;
+        for (auto t = std::size_t{}; t < Threads; ++t)
+        {
+            senders.emplace_back(
+                [&, t]
+                {
+                    for (auto i = std::size_t{}; i < PerThread; ++i)
+                    {
+                        // 본문: [스레드, 순번 아래, 순번 위]
+                        const auto packet = Packet(static_cast<uint16_t>(0x0100 + t),
+                                                   Body({static_cast<uint8_t>(t), static_cast<uint8_t>(i & 0xFF),
+                                                         static_cast<uint8_t>(i >> 8)}));
+                        EXPECT_TRUE(session->Send(packet));
+                    }
+                });
+        }
+    }
+    constexpr auto PacketBytes = Network::PacketHeaderSize + 3;
+    const auto bytes = RecvExactly(client, Threads * PerThread * PacketBytes);
+    ASSERT_EQ(bytes.size(), Threads * PerThread * PacketBytes);
+    auto next = std::vector<std::size_t>(Threads);
+    for (auto offset = std::size_t{}; offset < bytes.size(); offset += PacketBytes)
+    {
+        const auto t = static_cast<std::size_t>(bytes[offset + 4]);
+        const auto i = static_cast<std::size_t>(bytes[offset + 5]) | (static_cast<std::size_t>(bytes[offset + 6]) << 8);
+        ASSERT_LT(t, Threads);
+        ASSERT_EQ(i, next[t]) << "thread " << t;
+        ++next[t];
+    }
+    EXPECT_EQ(next, std::vector<std::size_t>(Threads, PerThread));
+}
+
+// 끊긴 뒤 Send 는 false(보내지 않는다).
+TEST(Session, SendAfterDisconnectReturnsFalse)
+{
+    Server server;
+    const auto client = Connect(server.listener->Port());
+    ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 1; }));
+    {
+        const auto session = server.SessionAt(0);
+        session->Disconnect();
+        EXPECT_FALSE(session->Send(Packet(0x0101, {})));
+    }
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    EXPECT_TRUE(ServerClosed(client));
+    const std::scoped_lock lock{server.events.mutex};
+    EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::Requested});
+}
+
+// 상대가 받지 않으면 보낼 줄이 쌓이다 상한을 넘고 SendOverflow 로 끊긴다. 세션도 사라진다(걸린 송신을 취소한다).
+TEST(Session, SlowReceiverOverflowDisconnects)
+{
+    Server server{Network::MaxPacketSize, std::size_t{64} * 1024};
+    const auto client = Connect(server.listener->Port()); // 받지 않는다
+    ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 1; }));
+    {
+        const auto session = server.SessionAt(0);
+        const auto packet = Packet(0x0101, std::vector<std::byte>(1000));
+        auto sent = std::size_t{};
+        while (sent < 1'000'000 && session->Send(packet)) // 커널 버퍼가 차면 걸린 송신이 끝나지 않아 줄이 쌓인다
+        {
+            ++sent;
+        }
+        EXPECT_LT(sent, 1'000'000u);
+        EXPECT_FALSE(session->IsConnected());
+    }
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    EXPECT_TRUE(WaitUntil([&] { return server.AllSessionsGone(); }));
+    const std::scoped_lock lock{server.events.mutex};
+    EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::SendOverflow});
 }
