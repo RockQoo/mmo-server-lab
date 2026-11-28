@@ -46,6 +46,8 @@
 | Network | `PacketHeader` | 있음(구조체 `{size, id}` + `ReadPacketHeader`/`WritePacketHeader`, `memcpy`) | 있음(`readonly record struct` + `Read`/`Write`, BCL `BinaryPrimitives`) | 같은 바이트: `[u16 크기(머리 포함)][u16 ID]` 리틀 엔디안 4바이트(`testdata/bytes/packets.hex`) |
 | Network | `PacketFramer`, `FrameStatus`, `Frame` | 있음(`Next(span)` → `Frame{status, header, body span}`, 헤더 인라인) | 있음(`Next(ReadOnlySequence<byte>)` → `Frame`, PipeReader 가 넘기는 여러 조각 그대로, 머리가 조각 경계에 걸치면 스택에 모아 읽음) | 같은 역할: 상태 없이 맨 앞 패킷 하나. NeedMore / TooSmall / TooLarge(본문을 기다리지 않고 거절), 연결마다 상한. 남은 바이트는 C++ 은 수신 버퍼, C# 은 PipeReader 가 든다 |
 | Network | `IocpCore`, `IoOperation` | 있음(완료 포트 1 + 스레드 N, `GetQueuedCompletionStatusEx` 64개씩, I/O 하나 = `IoOperation`(OVERLAPPED 자리 + 처리 함수 + 주인)) | **없음** | 아래 참고 |
+| Network | `Listener` | 있음(`Open(engine, address, port, onAccept, pendingAccepts=16)` → `std::expected<unique_ptr>`, AcceptEx 여러 개, `Close` 는 취소 완료를 다 받을 때까지 기다림(엔진이 멈췄으면 안 기다림)) | 있음(`Open(address, port, onAccept, pendingAccepts=16)`, `Socket.AcceptAsync` 루프 여러 개, 실패는 예외, `await using`) | 같은 역할: 받은 소켓은 Nagle 끔, onAccept 는 여러 스레드에서 동시에, 접속 도중 실패한 받기는 다시 건다. C# 은 엔진이 없고 같은 코드가 Linux 에서도 돈다 |
+| Network | `Socket` | 있음(이동만 되는 소켓 래퍼, 사라질 때 닫음, 헤더에 Windows 타입 없음) | BCL `System.Net.Sockets.Socket`(만들지 않음) | 같은 역할: Listener 가 받은 연결을 Session 에 넘기는 값 |
 
 ## 한쪽에만 있는 것
 

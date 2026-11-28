@@ -159,25 +159,28 @@ namespace Network
     {
         auto& context = *static_cast<AcceptContext*>(operation.owner);
         auto& self = *context.listener;
-        if (error == 0 && !self._closing.load(std::memory_order_acquire))
+        if (self._closing.load(std::memory_order_acquire))
         {
-            const auto accepted = static_cast<SOCKET>(context.socket.Native());
-            // 받은 소켓이 듣는 소켓의 설정을 이어받게 한다(이걸 해야 getpeername, shutdown 이 된다)
-            const auto listen = static_cast<SOCKET>(self._listenNative);
-            setsockopt(accepted, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, reinterpret_cast<const char*>(&listen),
-                       sizeof(listen));
-            const BOOL noDelay = TRUE;
-            setsockopt(accepted, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
-            self._onAccept(std::move(context.socket));
-            // 다음 받기를 먼저 걸고 이번 것을 끝낸다(걸어 둔 수가 잠깐이라도 0 이 되어 Close 가 먼저 끝나지 않게)
-            if (!self._closing.load(std::memory_order_acquire))
-            {
-                self.PostAccept(context); // 실패하면 이 칸은 쉰다(남은 칸이 계속 받는다)
-            }
+            context.socket.Close(); // 닫는 중: Close 가 듣는 소켓을 닫아 취소된 받기
         }
         else
         {
-            context.socket.Close(); // 닫는 중(Close 가 듣는 소켓을 닫아 취소됨)이거나 실패
+            if (error == 0)
+            {
+                const auto accepted = static_cast<SOCKET>(context.socket.Native());
+                // 받은 소켓이 듣는 소켓의 설정을 이어받게 한다(이걸 해야 getpeername, shutdown 이 된다)
+                const auto listen = static_cast<SOCKET>(self._listenNative);
+                setsockopt(accepted, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, reinterpret_cast<const char*>(&listen),
+                           sizeof(listen));
+                const BOOL noDelay = TRUE;
+                setsockopt(accepted, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay),
+                           sizeof(noDelay));
+                self._onAccept(std::move(context.socket));
+            }
+            // 실패한 받기(접속 도중 상대가 끊음 등)도 이 칸에 다시 건다. 다시 걸지 않으면 실패할 때마다 칸이 줄어 결국
+            // 접속을 못 받는다. 다음 받기를 먼저 걸고 이번 것을 끝낸다(걸어 둔 수가 잠깐이라도 0 이 되어 Close 가 먼저
+            // 끝나지 않게). PostAccept 가 이전 소켓을 닫는다.
+            self.PostAccept(context); // 실패하면 이 칸은 쉰다(남은 칸이 계속 받는다)
         }
         self.FinishOne(); // 이 뒤로 self 를 만지지 않는다(Close 가 기다리다 풀 수 있다)
     }
