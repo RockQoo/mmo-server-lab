@@ -1,0 +1,9 @@
+# 패킷 머리 정답 바이트. [u16 크기(머리 포함)][u16 ID] 리틀 엔디안 + 본문. 두 패킷이 붙어 있다(TCP 로 연달아 온 모양).
+# 테스트: server-cpp/Core/Network/Tests/PacketFramerTest.cpp, server-cs/Core/Network/Tests/PacketFramerTest.cs
+
+08 00                # 크기 8 (머리 4 + 본문 4)
+01 02                # ID 0x0201 (분류 2, 번호 1)
+07 00 00 00          #   본문: uint32 zoneId 7
+
+04 00                # 크기 4 (본문 없음)
+01 01                # ID 0x0101 (분류 1, 번호 1)

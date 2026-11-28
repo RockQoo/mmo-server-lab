@@ -205,6 +205,26 @@ if(MSVC)
 endif()
 gtest_discover_tests(MemoryTests EXTRA_ARGS --gtest_catch_exceptions=0)
 
+# ---- Network: 패킷 머리(PacketHeader), 바이트 흐름 → 패킷 자르기(PacketFramer). 지금은 헤더만이라 INTERFACE.
+# IOCP(.cpp)가 들어오면 STATIC 으로 바꾼다.
+add_library(Network INTERFACE
+    Core/Network/PacketFramer.h
+    Core/Network/PacketHeader.h
+)
+target_link_libraries(Network INTERFACE Base)
+set_target_properties(Network PROPERTIES FOLDER Core/Network)
+
+add_executable(NetworkTests
+    Core/Network/Tests/PacketFramerTest.cpp
+)
+target_link_libraries(NetworkTests PRIVATE Network GTest::gtest_main)
+target_compile_definitions(NetworkTests PRIVATE MMO_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../testdata")
+set_target_properties(NetworkTests PROPERTIES FOLDER Core/Network/Tests)
+if(MSVC)
+    target_compile_options(NetworkTests PRIVATE /wd6326) # BaseTests와 같은 gtest 오탐
+endif()
+gtest_discover_tests(NetworkTests EXTRA_ARGS --gtest_catch_exceptions=0)
+
 # ---- Log: 비동기 로그(로그 전용 Lane), 카테고리 enum(magic_enum 으로 이름) + 키·값. C# 은 Serilog
 find_package(magic_enum CONFIG REQUIRED)
 add_library(Log STATIC
