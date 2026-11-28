@@ -40,4 +40,11 @@
   <Folder Name="/Bench/">
     <Project Path="Bench/Bench.csproj" />
   </Folder>
+  <Folder Name="/Tools/" />
+  <Folder Name="/Tools/EchoClient/">
+    <Project Path="Tools/EchoClient/EchoClient.csproj" />
+  </Folder>
+  <Folder Name="/Tools/EchoServer/">
+    <Project Path="Tools/EchoServer/EchoServer.csproj" />
+  </Folder>
 </Solution>

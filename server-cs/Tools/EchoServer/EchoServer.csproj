@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 에코 서버(C# 기준선). 받은 패킷을 그대로 돌려준다. C++ server-cpp/Tools/EchoServer 와 같은 역할.
+       실행: dotnet run -c Release -(-) port 7000 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>EchoServer</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\Core\Network\Network.csproj" />
+  </ItemGroup>
+</Project>

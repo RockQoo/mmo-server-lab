@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 에코 부하 클라이언트(C#). C++ server-cpp/Tools/EchoClient 와 같은 역할·같은 측정 방식. 어느 언어의 EchoServer 에도
+       붙는다(performance.html 계획 I ①: 클라이언트·서버 조합으로 공정하게 비교).
+       실행: dotnet run -c Release -(-) port 7000 connections 64 depth 4 seconds 3 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>EchoClient</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\Core\Network\Network.csproj" />
+    <ProjectReference Include="..\..\Core\Metrics\Metrics.csproj" />
+  </ItemGroup>
+</Project>
