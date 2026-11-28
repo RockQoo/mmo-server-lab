@@ -215,6 +215,9 @@ add_library(Network STATIC
     Core/Network/Listener.h
     Core/Network/PacketFramer.h
     Core/Network/PacketHeader.h
+    Core/Network/RecvBuffer.h
+    Core/Network/Session.cpp
+    Core/Network/Session.h
     Core/Network/Socket.cpp
     Core/Network/Socket.h
 )
@@ -225,6 +228,8 @@ add_executable(NetworkTests
     Core/Network/Tests/IocpCoreTest.cpp
     Core/Network/Tests/ListenerTest.cpp
     Core/Network/Tests/PacketFramerTest.cpp
+    Core/Network/Tests/RecvBufferTest.cpp
+    Core/Network/Tests/SessionTest.cpp
 )
 target_link_libraries(NetworkTests PRIVATE Network GTest::gtest_main ws2_32) # ws2_32: 테스트 쪽 클라이언트 소켓
 target_compile_definitions(NetworkTests PRIVATE MMO_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../testdata")

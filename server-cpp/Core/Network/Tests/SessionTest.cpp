@@ -1,0 +1,338 @@
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "Network/IoEngine.h"
+#include "Network/Listener.h"
+#include "Network/PacketHeader.h"
+#include "Network/Session.h"
+#include "Network/Socket.h"
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <WinSock2.h> // WS2tcpip.h 보다 먼저
+
+#include <WS2tcpip.h>
+
+using Network::DisconnectReason;
+using Network::IoEngine;
+using Network::Listener;
+using Network::PacketHeader;
+using Network::Session;
+using Network::Socket;
+
+namespace
+{
+    using namespace std::chrono_literals;
+
+    // cond 가 참이 될 때까지 최대 5초 기다린다(테스트가 영원히 멈추지 않게)
+    template <typename Cond>
+    bool WaitUntil(Cond cond)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (!cond())
+        {
+            if (std::chrono::steady_clock::now() > deadline)
+            {
+                return false;
+            }
+            std::this_thread::sleep_for(1ms);
+        }
+        return true;
+    }
+
+    struct Received
+    {
+        uint16_t id{};
+        std::vector<std::byte> body{};
+        bool operator==(const Received&) const = default;
+    };
+
+    class TestEvents final : public Network::SessionEvents
+    {
+    public:
+        TestEvents() = default;
+        TestEvents(const TestEvents&) = delete;
+        TestEvents& operator=(const TestEvents&) = delete;
+        TestEvents(TestEvents&&) = delete;
+        TestEvents& operator=(TestEvents&&) = delete;
+        ~TestEvents() = default;
+
+        void OnPacket(Session& session, const PacketHeader header, const std::span<const std::byte> body) override
+        {
+            {
+                const std::scoped_lock lock{mutex};
+                packets.push_back({header.id, {body.begin(), body.end()}});
+            }
+            if (header.id == disconnectOnId)
+            {
+                session.Disconnect();
+            }
+            packetCount.fetch_add(1, std::memory_order_release);
+        }
+
+        void OnDisconnected(Session& session, const DisconnectReason reason, uint32_t /*osError*/) override
+        {
+            EXPECT_FALSE(session.IsConnected());
+            {
+                const std::scoped_lock lock{mutex};
+                reasons.push_back(reason);
+            }
+            disconnectCount.fetch_add(1, std::memory_order_release);
+        }
+
+        std::mutex mutex;
+        std::vector<Received> packets;
+        std::vector<DisconnectReason> reasons;
+        std::atomic<uint32_t> packetCount{};
+        std::atomic<uint32_t> disconnectCount{};
+        uint16_t disconnectOnId{}; // 이 ID 패킷을 받으면 OnPacket 안에서 Disconnect(0 = 안 끊음. 테스트 패킷 ID 는
+                                   // 0x0100 부터)
+    };
+
+    // 엔진 + Listener. 받은 연결마다 Session 을 시작하고 weak_ptr 만 남긴다(세션은 걸어 둔 수신이 살려 둔다: A안).
+    struct Server
+    {
+        explicit Server(const std::size_t maxPacketSize = Network::MaxPacketSize)
+        {
+            auto opened = Listener::Open(engine, "127.0.0.1", 0,
+                                         [this, maxPacketSize](Socket socket)
+                                         {
+                                             auto session =
+                                                 Session::Start(engine, std::move(socket), events, maxPacketSize);
+                                             EXPECT_TRUE(session.has_value()) << (session ? "" : session.error());
+                                             if (session)
+                                             {
+                                                 const std::scoped_lock lock{mutex};
+                                                 sessions.push_back(*session);
+                                             }
+                                         });
+            EXPECT_TRUE(opened.has_value()) << (opened ? "" : opened.error());
+            listener = std::move(*opened);
+        }
+        Server(const Server&) = delete;
+        Server& operator=(const Server&) = delete;
+        Server(Server&&) = delete;
+        Server& operator=(Server&&) = delete;
+        ~Server()
+        {
+            listener->Close(); // 엔진보다 먼저
+        }
+
+        bool AllSessionsGone()
+        {
+            const std::scoped_lock lock{mutex};
+            for (const auto& session : sessions)
+            {
+                if (!session.expired())
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        std::shared_ptr<Session> SessionAt(const std::size_t index)
+        {
+            const std::scoped_lock lock{mutex};
+            return sessions.at(index).lock();
+        }
+
+        std::size_t SessionCount()
+        {
+            const std::scoped_lock lock{mutex};
+            return sessions.size();
+        }
+
+        TestEvents events;                         // 엔진보다 오래(엔진이 멈출 때까지 이벤트가 불릴 수 있다)
+        IoEngine engine = IoEngine("TestIocp", 4); // 중괄호면 C4868
+        std::mutex mutex;
+        std::vector<std::weak_ptr<Session>> sessions;
+        std::unique_ptr<Listener> listener;
+    };
+
+    Socket Connect(const uint16_t port)
+    {
+        auto client = Socket{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
+        sockaddr_in remote{};
+        remote.sin_family = AF_INET;
+        remote.sin_port = htons(port);
+        inet_pton(AF_INET, "127.0.0.1", &remote.sin_addr);
+        EXPECT_EQ(
+            connect(static_cast<SOCKET>(client.Native()), reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)),
+            0);
+        const BOOL noDelay = TRUE; // 작은 send 가 합쳐지지 않게
+        setsockopt(static_cast<SOCKET>(client.Native()), IPPROTO_TCP, TCP_NODELAY,
+                   reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
+        return client;
+    }
+
+    std::vector<std::byte> Packet(const uint16_t id, const std::vector<std::byte>& body)
+    {
+        auto bytes = std::vector<std::byte>(Network::PacketHeaderSize + body.size());
+        Network::WritePacketHeader(std::span{bytes}.first<Network::PacketHeaderSize>(),
+                                   {.size = static_cast<uint16_t>(bytes.size()), .id = id});
+        std::ranges::copy(body, bytes.begin() + Network::PacketHeaderSize);
+        return bytes;
+    }
+
+    void Send(const Socket& client, const std::span<const std::byte> bytes)
+    {
+        ASSERT_EQ(send(static_cast<SOCKET>(client.Native()), reinterpret_cast<const char*>(bytes.data()),
+                       static_cast<int32_t>(bytes.size()), 0),
+                  static_cast<int32_t>(bytes.size()));
+    }
+
+    // 서버가 연결을 닫았는지(recv 가 0 또는 오류)
+    bool ServerClosed(const Socket& client)
+    {
+        char byte{};
+        return recv(static_cast<SOCKET>(client.Native()), &byte, 1, 0) <= 0;
+    }
+
+    std::vector<std::byte> Body(const std::initializer_list<uint8_t> values)
+    {
+        auto bytes = std::vector<std::byte>{};
+        for (const auto value : values)
+        {
+            bytes.push_back(static_cast<std::byte>(value));
+        }
+        return bytes;
+    }
+} // namespace
+
+// 패킷이 쪼개져 오거나 붙어 와도 받은 순서대로 OnPacket 이 불린다.
+TEST(Session, ReceivesPacketsInOrderAcrossSends)
+{
+    Server server;
+    const auto client = Connect(server.listener->Port());
+    const auto a = Packet(0x0101, Body({1, 2, 3}));
+    const auto b = Packet(0x0102, Body({4, 5, 6, 7, 8}));
+    auto cd = Packet(0x0103, {});
+    const auto d = Packet(0x0104, Body({9}));
+    cd.insert(cd.end(), d.begin(), d.end());
+
+    Send(client, a);
+    Send(client, std::span{b}.first(3)); // 머리도 덜 옴
+    std::this_thread::sleep_for(20ms);
+    Send(client, std::span{b}.subspan(3));
+    Send(client, cd); // 두 패킷이 한 번에
+
+    ASSERT_TRUE(WaitUntil([&] { return server.events.packetCount.load() == 4; }));
+    const std::scoped_lock lock{server.events.mutex};
+    const auto expected = std::vector<Received>{
+        {0x0101, Body({1, 2, 3})}, {0x0102, Body({4, 5, 6, 7, 8})}, {0x0103, {}}, {0x0104, Body({9})}};
+    EXPECT_EQ(server.events.packets, expected);
+}
+
+// 상대가 닫으면 OnDisconnected(Closed) 한 번, 그리고 세션이 사라진다(마지막 참조였던 수신이 놓았다).
+TEST(Session, PeerCloseNotifiesOnceAndFreesSession)
+{
+    Server server;
+    {
+        const auto client = Connect(server.listener->Port());
+        ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 1; }));
+        EXPECT_TRUE(server.SessionAt(0)->IsConnected());
+    } // 클라이언트 닫기
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    EXPECT_TRUE(WaitUntil([&] { return server.AllSessionsGone(); }));
+    const std::scoped_lock lock{server.events.mutex};
+    EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::Closed});
+}
+
+TEST(Session, BadPacketDisconnects)
+{
+    Server server;
+    const auto client = Connect(server.listener->Port());
+    Send(client, Body({0x02, 0x00, 0x01, 0x01})); // 크기 2 < 머리 4
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    EXPECT_TRUE(ServerClosed(client));
+    EXPECT_TRUE(WaitUntil([&] { return server.AllSessionsGone(); }));
+    const std::scoped_lock lock{server.events.mutex};
+    EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::BadPacket});
+}
+
+// 세션마다 상한을 줄 수 있다(클라이언트 연결은 작게).
+TEST(Session, PacketOverSessionLimitDisconnects)
+{
+    Server server{64};
+    const auto client = Connect(server.listener->Port());
+    Send(client, Packet(0x0101, std::vector<std::byte>(100)));
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    const std::scoped_lock lock{server.events.mutex};
+    EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::BadPacket});
+    EXPECT_TRUE(server.events.packets.empty());
+}
+
+// 다른 스레드에서 Disconnect: 걸어 둔 수신이 취소되고 OnDisconnected(Requested), 상대는 끊김을 본다.
+TEST(Session, DisconnectFromOtherThread)
+{
+    Server server;
+    const auto client = Connect(server.listener->Port());
+    ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 1; }));
+    {
+        const auto session = server.SessionAt(0);
+        session->Disconnect();
+        session->Disconnect(); // 두 번 불러도 된다
+        EXPECT_FALSE(session->IsConnected());
+    }
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    EXPECT_TRUE(ServerClosed(client));
+    EXPECT_TRUE(WaitUntil([&] { return server.AllSessionsGone(); }));
+    const std::scoped_lock lock{server.events.mutex};
+    EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::Requested});
+}
+
+// OnPacket 안에서 Disconnect: 같은 수신에 붙어 온 뒤 패킷은 버린다.
+TEST(Session, DisconnectInsideOnPacketDropsRest)
+{
+    Server server;
+    server.events.disconnectOnId = 0x0102;
+    const auto client = Connect(server.listener->Port());
+    auto bytes = Packet(0x0101, {});
+    for (const auto id : {uint16_t{0x0102}, uint16_t{0x0103}})
+    {
+        const auto next = Packet(id, {});
+        bytes.insert(bytes.end(), next.begin(), next.end());
+    }
+    Send(client, bytes);
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    const std::scoped_lock lock{server.events.mutex};
+    EXPECT_EQ(server.events.packets.size(), 2u);
+    EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::Requested});
+}
+
+// 여러 클라이언트가 동시에 많이 보내도 빠짐없이 받고, 모두 닫으면 세션이 모두 사라진다.
+TEST(Session, ManyClientsConcurrently)
+{
+    constexpr auto Clients = std::size_t{32};
+    constexpr auto PerClient = std::size_t{100};
+    Server server;
+    {
+        std::vector<std::jthread> senders;
+        for (auto c = std::size_t{}; c < Clients; ++c)
+        {
+            senders.emplace_back(
+                [&, c]
+                {
+                    const auto client = Connect(server.listener->Port());
+                    for (auto i = std::size_t{}; i < PerClient; ++i)
+                    {
+                        Send(client, Packet(static_cast<uint16_t>(0x0100 + c), Body({static_cast<uint8_t>(i)})));
+                    }
+                    // 다 받을 때까지 연결을 유지한다
+                    EXPECT_TRUE(WaitUntil([&] { return server.events.packetCount.load() == Clients * PerClient; }));
+                });
+        }
+    }
+    EXPECT_EQ(server.events.packetCount.load(), Clients * PerClient);
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == Clients; }));
+    EXPECT_TRUE(WaitUntil([&] { return server.AllSessionsGone(); }));
+}
