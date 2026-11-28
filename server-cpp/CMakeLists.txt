@@ -325,5 +325,12 @@ add_executable(EchoClient
 target_link_libraries(EchoClient PRIVATE Network Metrics ws2_32) # ws2_32: 막히는 connect()(Connector 가 생기면 뺀다)
 set_target_properties(EchoClient PROPERTIES FOLDER Tools/EchoClient)
 
+# ---- EchoServer: 에코 서버. --session A|C 로 세션 수명 두 안을 고른다(계획 I). C# server-cs/Tools/EchoServer 와 같은 역할
+add_executable(EchoServer
+    Tools/EchoServer/main.cpp
+)
+target_link_libraries(EchoServer PRIVATE Network)
+set_target_properties(EchoServer PROPERTIES FOLDER Tools/EchoServer)
+
 # VS로 열면 ZoneServer가 시작 프로젝트(F5로 실행할 대상)
 set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT ZoneServer)
