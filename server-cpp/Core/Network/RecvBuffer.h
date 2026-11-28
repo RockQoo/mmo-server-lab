@@ -63,6 +63,13 @@ namespace Network
             _write = left;
         }
 
+        // 받은 것을 모두 버린다(메모리는 그대로). 다른 연결이 이 버퍼를 다시 쓸 때(SessionPool 슬롯 재사용).
+        void Clear() noexcept
+        {
+            _read = 0;
+            _write = 0;
+        }
+
         [[nodiscard]] std::size_t Capacity() const noexcept
         {
             return _capacity;

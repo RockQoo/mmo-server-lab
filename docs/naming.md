@@ -52,6 +52,7 @@
 | Network | `SessionEvents` / `ISessionEvents` | 있음(추상 클래스, 모든 세션이 같은 객체) | 있음(인터페이스, C# 관례대로 I 접두사) | 같은 역할: OnPacket(세션, 머리, body), OnDisconnected(세션, 이유, OS 오류) |
 | Network | `SessionHandle` | 있음(세션 수명 R&D C안. `{index, generation}` 8바이트 값, 세대 1부터, 0 = 빈 핸들) | 없음(C# 은 GC 가 수명을 맡아 C안을 만들지 않는다) | Id 가 아니라 Handle: 다시 쓰는 슬롯을 가리키고 옛것이면 거절(docs/coding-style.md "역할별 이름") |
 | Network | `SessionSlotTable` | 있음(Core/Network 내부 전용. 슬롯마다 원자 값 하나 [세대, 핀 수, 끊는 중, 사용 중], CAS 로 세대 확인과 변경을 한 번에, 마지막 핀이 풀리면 Recycle) | 없음(같은 이유) | SessionPool 이 쓰는 슬롯 관리. 소켓·세션 내용은 모른다 |
+| Network | `SessionPool`, `SessionPoolEvents` | 있음(C안. `SessionPool(engine, events, maxSessions, maxPacketSize)`, `Add(socket)` → `expected<SessionHandle>`(꽉 차면 소켓 닫힘), `Disconnect(handle)`(옛 핸들이면 false), 이벤트는 핸들로 받음. 수신 버퍼는 슬롯을 처음 쓸 때 만들고 재사용. 소멸자가 모두 끊고 기다림) | 없음(C안은 C++만) | A안 Session 과 같은 일. 비교가 끝나면 진 쪽을 지우고 이긴 쪽 이벤트가 SessionEvents 이름을 가져간다 |
 | Network | `RecvBuffer` | 있음(고정 크기 = 그 연결의 최대 패킷, Writable/Commit/Readable/Consume/Compact) | **없음**(PipeReader 가 버퍼를 관리) | - |
 
 ## 한쪽에만 있는 것

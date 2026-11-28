@@ -122,6 +122,17 @@ namespace Network
         return handle.index < _capacity && Matches(_slots[handle.index].state.load(std::memory_order_acquire), handle);
     }
 
+    SessionHandle SessionSlotTable::OpenHandleAt(const uint32_t index) const noexcept
+    {
+        if (index >= _capacity)
+        {
+            return {};
+        }
+        const auto state = _slots[index].state.load(std::memory_order_acquire);
+        const auto handle = SessionHandle{.index = index, .generation = GenerationOf(state)};
+        return Matches(state, handle) ? handle : SessionHandle{};
+    }
+
     std::size_t SessionSlotTable::FreeCount()
     {
         const std::scoped_lock lock{_freeMutex};

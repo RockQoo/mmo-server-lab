@@ -56,6 +56,8 @@ namespace Network
         void Recycle(uint32_t index);
 
         [[nodiscard]] bool IsOpen(SessionHandle handle) const noexcept;
+        // index 슬롯이 지금 열려 있으면 그 핸들(모두 끊을 때 쓴다). 쓰지 않거나 끊는 중이면 빈 핸들.
+        [[nodiscard]] SessionHandle OpenHandleAt(uint32_t index) const noexcept;
         [[nodiscard]] uint32_t Capacity() const noexcept
         {
             return _capacity;
