@@ -48,6 +48,9 @@
 | Network | `IocpCore`, `IoOperation` | 있음(완료 포트 1 + 스레드 N, `GetQueuedCompletionStatusEx` 64개씩, I/O 하나 = `IoOperation`(OVERLAPPED 자리 + 처리 함수 + 주인)) | **없음** | 아래 참고 |
 | Network | `Listener` | 있음(`Open(engine, address, port, onAccept, pendingAccepts=16)` → `std::expected<unique_ptr>`, AcceptEx 여러 개, `Close` 는 취소 완료를 다 받을 때까지 기다림(엔진이 멈췄으면 안 기다림)) | 있음(`Open(address, port, onAccept, pendingAccepts=16)`, `Socket.AcceptAsync` 루프 여러 개, 실패는 예외, `await using`) | 같은 역할: 받은 소켓은 Nagle 끔, onAccept 는 여러 스레드에서 동시에, 접속 도중 실패한 받기는 다시 건다. C# 은 엔진이 없고 같은 코드가 Linux 에서도 돈다 |
 | Network | `Socket` | 있음(이동만 되는 소켓 래퍼, 사라질 때 닫음, 헤더에 Windows 타입 없음) | BCL `System.Net.Sockets.Socket`(만들지 않음) | 같은 역할: Listener 가 받은 연결을 Session 에 넘기는 값 |
+| Network | `Session`, `DisconnectReason` | 있음(`Start(engine, socket, events, maxPacketSize)` → `expected<shared_ptr>`, 세션 수명 A안: 걸어 둔 WSARecv 가 shared_ptr 을 쥠, `RecvBuffer` + `PacketFramer`, `Disconnect` = CancelIoEx) | 있음(`Start(socket, events, maxPacketSize)`, PipeReader 수신 루프, `Disconnect` = CancelPendingRead, 수명은 GC) | 같은 역할: 받은 순서대로 OnPacket, 끊기면 OnDisconnected 한 번(Closed, Requested, BadPacket, Error), OnPacket 안 Disconnect 면 남은 패킷 버림. 지금은 수신만 |
+| Network | `SessionEvents` / `ISessionEvents` | 있음(추상 클래스, 모든 세션이 같은 객체) | 있음(인터페이스, C# 관례대로 I 접두사) | 같은 역할: OnPacket(세션, 머리, body), OnDisconnected(세션, 이유, OS 오류) |
+| Network | `RecvBuffer` | 있음(고정 크기 = 그 연결의 최대 패킷, Writable/Commit/Readable/Consume/Compact) | **없음**(PipeReader 가 버퍼를 관리) | - |
 
 ## 한쪽에만 있는 것
 
