@@ -84,6 +84,8 @@ namespace Network
 
     private:
         void Run(std::size_t index);
+        // 띄운 스레드마다 끝 신호를 넣고 모두 join 한다(Stop, 생성 실패 정리)
+        void QuitThreads();
 
         std::string _name;
         std::uintptr_t _port{};

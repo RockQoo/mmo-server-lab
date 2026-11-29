@@ -36,10 +36,22 @@ namespace Network
         ASSERT(port != nullptr, "CreateIoCompletionPort 실패");
         _port = reinterpret_cast<std::uintptr_t>(port);
 
-        _threads.reserve(threadCount);
-        for (auto i = std::size_t{}; i < threadCount; ++i)
+        // 스레드를 만들다 실패하면(자원 부족) 생성자 실패라 소멸자가 불리지 않는다. 이미 띄운 스레드를 끝내고 포트를
+        // 닫은 뒤 다시 던진다(그냥 두면 _threads 소멸자의 join 이 끝 신호 없이 영원히 기다린다).
+        try
         {
-            _threads.emplace_back([this, i] { Run(i); });
+            _threads.reserve(threadCount);
+            for (auto i = std::size_t{}; i < threadCount; ++i)
+            {
+                _threads.emplace_back([this, i] { Run(i); });
+            }
+        }
+        catch (...)
+        {
+            _stopped.store(true, std::memory_order_release);
+            QuitThreads();
+            CloseHandle(port);
+            throw;
         }
     }
 
@@ -67,10 +79,16 @@ namespace Network
         {
             return;
         }
+        QuitThreads();
+    }
+
+    void IocpCore::QuitThreads()
+    {
         // 스레드마다 끝 신호 하나. 완료 포트는 넣은 순서대로 꺼내므로 그 전에 넣은 완료가 먼저 처리된다.
+        // 신호를 못 넣으면 그 스레드가 끝나지 않아 join 이 멈추므로 멈추는 대신 크래시로 드러낸다.
         for (auto i = std::size_t{}; i < _threads.size(); ++i)
         {
-            PostQueuedCompletionStatus(ToHandle(_port), 0, QuitKey, nullptr);
+            ASSERT(PostQueuedCompletionStatus(ToHandle(_port), 0, QuitKey, nullptr) != FALSE, "끝 신호를 넣지 못함");
         }
         for (auto& thread : _threads)
         {
@@ -115,7 +133,8 @@ namespace Network
                 // 돌려놓지 않으면 신호를 못 받은 스레드가 남아 Stop 의 join 이 끝나지 않는다.
                 for (auto i = ULONG{1}; i < quits; ++i)
                 {
-                    PostQueuedCompletionStatus(ToHandle(_port), 0, QuitKey, nullptr);
+                    ASSERT(PostQueuedCompletionStatus(ToHandle(_port), 0, QuitKey, nullptr) != FALSE,
+                           "끝 신호를 돌려놓지 못함");
                 }
                 return;
             }
