@@ -12,6 +12,8 @@
 
 namespace Messaging
 {
+    class WorkerPool;
+
     // 일(함수)을 받아 전용 스레드 하나에서 넣은 순서대로 하나씩 처리한다.
     // 한 Lane에 묶인 데이터(존 하나 등)는 그 Lane 스레드만 만지므로 락 없이 쓴다(스레드 어피니티).
     //
@@ -30,6 +32,10 @@ namespace Messaging
         // 스레드 이름을 붙인다(Base::SetCurrentThreadName, UTF-8). VS 스레드 창, 프로파일러, 크래시 덤프에 이 이름으로
         // 보인다. 생성할 때 한 번만 정하고 바꾸지 않는다. 빈 이름이면 붙이지 않는다.
         explicit Lane(const std::string_view name);
+        // 풀 Lane: 자기 스레드 없이 WorkerPool 의 일꾼 스레드가 돌린다(한가한 일꾼이 아무 Lane 이나 집어 감).
+        // 넣은 순서대로 하나씩은 같다(한 번에 일꾼 하나만 이 Lane 을 돌린다). 이름은 스레드에 붙지 않는다.
+        // pool 은 이 Lane 보다 오래 살아야 한다(LaneGroupSet 이 그룹보다 먼저 만들고 나중에 멈춘다).
+        Lane(const std::string_view name, WorkerPool& pool);
         // Stop()과 같다. 이미 넣은 일은 모두 처리한 뒤 스레드를 끝낸다.
         ~Lane();
 
@@ -52,7 +58,11 @@ namespace Messaging
         [[nodiscard]] bool IsInLane() const noexcept;
 
     private:
+        friend class WorkerPool;
+
         void Run();
+        // 풀 Lane: 일꾼이 부른다. 쌓인 일을 한 묶음 처리하고, 그사이 더 들어왔으면 풀 줄 뒤에 다시 선다.
+        void RunBatch();
 
         // 메모리 배치(Lane 개선 2단계 A): Post 와 Lane 스레드가 매번 만지는 필드를 한데 모으고 앞뒤를 64B 띄운다.
         // Lane 은 LaneGroup 이 하나씩 힙에 만들므로 띄우지 않으면 이웃 객체와 같은 캐시 줄에 놓일 수 있다.
@@ -61,8 +71,11 @@ namespace Messaging
         std::mutex _mutex{};
         std::vector<Job> _pending{};     // _mutex가 지킨다
         bool _stopping{};                // _mutex가 지킨다. Stop이 켠다(Post가 보고 넣지 않는다)
-        std::condition_variable _wake{}; // 일이 들어오거나 _stopping이 켜지면 깨운다
+        bool _scheduled{};               // _mutex가 지킨다. 풀 Lane: 풀 줄에 서 있거나 일꾼이 돌리는 중
+        std::condition_variable _wake{}; // 일이 들어오거나 _stopping이 켜지면 깨운다(풀 Lane: 다 비면 Stop 을 깨운다)
         std::array<std::byte, 64> _paddingAfter{};
+        WorkerPool* _pool{};         // 풀 Lane 이면 그 풀, 아니면 nullptr(자기 스레드)
+        std::vector<Job> _running{}; // 풀 Lane: 지금 처리 중인 묶음(한 번에 일꾼 하나만 만진다)
         // Stop 을 한 번에 하나만(같은 스레드를 두 번 join 하지 않게). 자주 도는 길(위 패딩 사이)과 떨어뜨린다
         std::mutex _stopMutex{};
         std::string _name{};    // 스레드 이름(UTF-8). 스레드 시작 전에 정해진다

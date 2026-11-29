@@ -12,6 +12,14 @@ namespace Messaging
         }
     } // namespace
 
+    LaneGroupSet::LaneGroupSet(const std::size_t poolThreads)
+    {
+        if (poolThreads > 0)
+        {
+            _pool = std::make_unique<WorkerPool>("Worker", poolThreads);
+        }
+    }
+
     LaneGroupSet::~LaneGroupSet()
     {
         Stop();
@@ -25,6 +33,18 @@ namespace Messaging
         auto& slot = _groups[IndexOf(kind)];
         ASSERT(slot == nullptr, "LaneGroupSet::Add twice for the same kind");
         slot = std::make_unique<LaneGroup>(ToString(kind), laneCount);
+        return *slot;
+    }
+
+    LaneGroup& LaneGroupSet::AddPooled(const LaneGroupKind kind, const std::size_t laneCount)
+    {
+        ASSERT(kind != LaneGroupKind::None && IndexOf(kind) < _groups.size(),
+               "LaneGroupSet::AddPooled needs a real kind");
+        ASSERT(_pool != nullptr, "LaneGroupSet::AddPooled without a worker pool");
+        ASSERT(!_stopped.load(), "LaneGroupSet::AddPooled after Stop");
+        auto& slot = _groups[IndexOf(kind)];
+        ASSERT(slot == nullptr, "LaneGroupSet::AddPooled twice for the same kind");
+        slot = std::make_unique<LaneGroup>(ToString(kind), laneCount, *_pool);
         return *slot;
     }
 
@@ -49,6 +69,10 @@ namespace Messaging
             {
                 group->Stop();
             }
+        }
+        if (_pool)
+        {
+            _pool->Stop(); // 풀 Lane 이 모두 멈춘 뒤
         }
     }
 } // namespace Messaging

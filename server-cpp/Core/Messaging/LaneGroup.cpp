@@ -32,6 +32,16 @@ namespace Messaging
         }
     }
 
+    LaneGroup::LaneGroup(const std::string_view name, const std::size_t count, WorkerPool& pool)
+    {
+        ASSERT(count > 0, "LaneGroup needs at least one Lane");
+        _lanes.reserve(count);
+        for (auto i = std::size_t{0}; i < count; ++i)
+        {
+            _lanes.push_back(std::make_unique<Lane>(std::format("{}-{}", name, i), pool));
+        }
+    }
+
     LaneGroup::~LaneGroup()
     {
         Stop();

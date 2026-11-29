@@ -29,6 +29,8 @@ namespace Messaging
         // Lane을 count개 만든다. 스레드 이름은 "name-0" ~ "name-(count-1)"(생성할 때 한 번 정하고 바꾸지 않는다).
         // count가 0이면 ASSERT. 개수는 벤치마크로 정하고, 나중에 Config에서 받는다.
         LaneGroup(const std::string_view name, const std::size_t count);
+        // 풀 Lane(자기 스레드 없이 pool 의 일꾼이 돌린다)을 count 개 만든다. pool 은 이 그룹보다 오래 살아야 한다.
+        LaneGroup(const std::string_view name, const std::size_t count, WorkerPool& pool);
 
         // 모든 Lane을 먼저 멈춘 뒤(각자 남은 일을 처리하고 끝남) Lane 객체를 해제한다.
         // 하나씩 "멈추고 해제"하면, 아직 도는 다른 Lane의 일이 이미 해제된 Lane에 Post할 수 있다(Codex 리뷰 R1).

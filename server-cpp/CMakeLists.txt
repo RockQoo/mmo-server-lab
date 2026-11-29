@@ -136,6 +136,8 @@ add_library(Messaging STATIC
     Core/Messaging/LaneGroupKind.h
     Core/Messaging/LaneGroupSet.cpp
     Core/Messaging/LaneGroupSet.h
+    Core/Messaging/WorkerPool.cpp
+    Core/Messaging/WorkerPool.h
 )
 target_link_libraries(Messaging PUBLIC Base)
 set_target_properties(Messaging PROPERTIES FOLDER Core/Messaging)
@@ -144,6 +146,7 @@ add_executable(MessagingTests
     Core/Messaging/Tests/LaneGroupSetTest.cpp
     Core/Messaging/Tests/LaneGroupTest.cpp
     Core/Messaging/Tests/LaneTest.cpp
+    Core/Messaging/Tests/WorkerPoolTest.cpp
 )
 target_link_libraries(MessagingTests PRIVATE Messaging GTest::gtest_main)
 set_target_properties(MessagingTests PROPERTIES FOLDER Core/Messaging/Tests)

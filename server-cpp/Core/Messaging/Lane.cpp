@@ -5,6 +5,7 @@
 #include "Base/Assert.h"
 #include "Base/ThreadName.h"
 #include "Base/Utf8.h"
+#include "Messaging/WorkerPool.h"
 
 namespace Messaging
 {
@@ -27,6 +28,12 @@ namespace Messaging
         // 본문에서 시작한다: 모든 멤버가 만들어진 뒤라 Run이 덜 만들어진 객체를 보지 않는다
         // (초기화 목록에서 this를 넘기면 C4355).
         _thread = std::jthread{[this] { Run(); }};
+    }
+
+    Lane::Lane(const std::string_view name, WorkerPool& pool) : _pool{&pool}
+    {
+        ASSERT(Base::IsValidUtf8(name), "Lane name is not valid UTF-8");
+        _name = name; // 스레드가 없어 이름은 붙지 않는다(일꾼 스레드 이름은 WorkerPool 이 정한다)
     }
 
     Lane::~Lane()
@@ -54,6 +61,20 @@ namespace Messaging
             }
             wasEmpty = _pending.empty();
             _pending.push_back(std::move(job));
+            if (_pool != nullptr)
+            {
+                // 풀 Lane: 줄에 서 있지 않을 때만 세운다(서 있거나 도는 중이면 묶음이 끝날 때 RunBatch 가 다시 세운다)
+                wasEmpty = !_scheduled;
+                _scheduled = true;
+            }
+        }
+        if (_pool != nullptr)
+        {
+            if (wasEmpty)
+            {
+                _pool->Schedule(*this);
+            }
+            return true;
         }
         // 비어 있지 않았다면 Lane 스레드는 이미 깨어 있거나 깨우는 중이다. 비어 있을 때만 깨운다.
         if (wasEmpty)
@@ -69,6 +90,14 @@ namespace Messaging
         // 동시에 부르면 뒤에 온 쪽은 앞쪽 join 이 끝난 뒤 joinable 이 false 라 바로 돌아간다(Scheduler::Stop 과 같다).
         // _mutex 를 쓰지 않는 이유: join 하는 동안 잡고 있으면 Run 이 일을 꺼내지 못해 교착한다.
         const std::scoped_lock stopLock{_stopMutex};
+        if (_pool != nullptr)
+        {
+            // 풀 Lane: 새 일을 막고, 줄에 섰거나 도는 묶음이 다 끝날 때까지 기다린다(RunBatch 가 잠금 안에서 깨운다)
+            std::unique_lock lock{_mutex};
+            _stopping = true;
+            _wake.wait(lock, [this] { return !_scheduled; });
+            return;
+        }
         if (!_thread.joinable())
         {
             return;
@@ -84,6 +113,39 @@ namespace Messaging
     bool Lane::IsInLane() const noexcept
     {
         return t_currentLane == this;
+    }
+
+    void Lane::RunBatch()
+    {
+        {
+            const std::scoped_lock lock{_mutex};
+            _running.swap(_pending); // _scheduled 는 켠 채로 둔다(도는 동안 Post 가 줄에 또 세우지 않게)
+        }
+        const auto* const previous = t_currentLane;
+        t_currentLane = this; // 이 묶음을 도는 동안만 이 Lane
+        for (auto& job : _running)
+        {
+            job();
+        }
+        _running.clear(); // 용량은 남겨 다음 교체 때 _pending 으로 넘어간다
+        t_currentLane = previous;
+
+        auto again = false;
+        {
+            const std::scoped_lock lock{_mutex};
+            again = !_pending.empty();
+            if (!again)
+            {
+                _scheduled = false;
+                // 잠금 안에서 깨운다: 풀고 나서 깨우면 그사이 Stop 이 끝나고 Lane 이 해제되어 해제된 _wake 를 건드릴 수
+                // 있다
+                _wake.notify_all();
+            }
+        }
+        if (again)
+        {
+            _pool->Schedule(*this); // 묶음 사이에 들어온 일: 줄 뒤에 다시 서서 다른 Lane 에 차례를 준다
+        }
     }
 
     void Lane::Run()
