@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <memory>
 
@@ -20,7 +21,8 @@ namespace Messaging
     //     groups.Stop(); // 선언 순서대로 멈춘다(소멸자도 부른다)
     //
     // 스레드 규칙: Add 는 시작할 때 한 스레드에서만(다른 스레드가 Find·Get 하기 전에). 그 뒤 Find·Get 은 어느
-    // 스레드에서든(읽기만 한다). Stop 은 Lane 스레드 밖에서.
+    // 스레드에서든(읽기만 한다). Stop 은 Lane 스레드 밖에서. 여러 스레드가 동시에 불러도 되고, 각자 모두 멈출
+    // 때까지 기다린다.
     class LaneGroupSet
     {
     public:
@@ -47,6 +49,6 @@ namespace Messaging
 
     private:
         std::array<std::unique_ptr<LaneGroup>, LaneGroupKindCount> _groups{}; // None 칸은 늘 비어 있다
-        bool _stopped{};
+        std::atomic<bool> _stopped{}; // Stop 을 여러 스레드가 동시에 불러도 된다(Codex 리뷰 R1)
     };
 } // namespace Messaging

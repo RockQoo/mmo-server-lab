@@ -21,7 +21,7 @@ namespace Messaging
     LaneGroup& LaneGroupSet::Add(const LaneGroupKind kind, const std::size_t laneCount)
     {
         ASSERT(kind != LaneGroupKind::None && IndexOf(kind) < _groups.size(), "LaneGroupSet::Add needs a real kind");
-        ASSERT(!_stopped, "LaneGroupSet::Add after Stop");
+        ASSERT(!_stopped.load(), "LaneGroupSet::Add after Stop");
         auto& slot = _groups[IndexOf(kind)];
         ASSERT(slot == nullptr, "LaneGroupSet::Add twice for the same kind");
         slot = std::make_unique<LaneGroup>(ToString(kind), laneCount);
@@ -42,7 +42,7 @@ namespace Messaging
 
     void LaneGroupSet::Stop()
     {
-        _stopped = true;
+        _stopped.store(true);
         for (const auto& group : _groups) // 배열 순서 = 선언 순서
         {
             if (group)
