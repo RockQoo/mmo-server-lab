@@ -46,6 +46,9 @@ namespace Network
         // handle 이 지금 그 슬롯을 가리키고 끊는 중이 아니면 핀을 하나 쥐고 true.
         [[nodiscard]] bool TryPin(SessionHandle handle) noexcept;
 
+        // 이미 핀을 쥔 쪽이 하나 더 쥔다(끊는 중이어도). 자기 핀을 I/O 에 넘기고도 함수 끝까지 슬롯을 붙잡을 때 쓴다.
+        void AddPin(uint32_t index) noexcept;
+
         // 끊기 시작한다. handle 이 맞고 처음 끊는 것이면 핀을 하나 쥔 채로 true(놓을 때 Unpin). 아니면 false.
         [[nodiscard]] bool Close(SessionHandle handle) noexcept;
 

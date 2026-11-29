@@ -1,9 +1,11 @@
 #include "Network/SessionPool.h"
 
 #include <atomic>
+#include <chrono>
 #include <format>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -81,12 +83,24 @@ namespace Network
                 Disconnect(handle);
             }
         }
-        if (_engine.IsStopped())
-        {
-            return; // 완료가 더는 오지 않는다(Listener::Close 와 같은 규칙)
-        }
+        // 취소한 I/O 의 완료를 모두 처리해 슬롯이 다 빌 때까지 기다린다. 기다리는 사이 엔진이 멈춰 끝날 수도 있어 가끔
+        // 다시 본다(Listener::Close 와 같다).
         std::unique_lock lock{_idleMutex};
-        _idle.wait(lock, [this] { return _table.FreeCount() == _table.Capacity(); });
+        while (!_idle.wait_for(lock, std::chrono::milliseconds{10},
+                               [this] { return _table.FreeCount() == _table.Capacity(); }))
+        {
+            if (_engine.IsStopped())
+            {
+                // 엔진 스레드가 모두 끝나 남은 완료를 처리할 쪽이 없다(엔진을 먼저 멈춘 경우: 정해진 순서를 어김).
+                // OS 가 아직 OVERLAPPED·버퍼에 쓸 수 있어 슬롯 메모리는 일부러 풀지 않는다. 소켓은 닫는다.
+                for (auto index = uint32_t{}; index < _table.Capacity(); ++index)
+                {
+                    _slots[index].socket.Close();
+                }
+                _slots.release(); // NOLINT(bugprone-unused-return-value): 일부러 풀지 않는다(위)
+                return;
+            }
+        }
     }
 
     std::expected<SessionHandle, std::string> SessionPool::Add(Socket socket)
@@ -207,21 +221,33 @@ namespace Network
     {
         const auto writable = slot.recv->Writable();
         DEBUG_ASSERT(!writable.empty(), "수신 버퍼가 가득 찼다(버퍼 크기 >= 최대 패킷이면 생기지 않는다)");
+        // 부른 쪽의 핀은 걸린 수신에 넘어간다. 걸자마자 다른 스레드가 완료를 처리하고 그 핀을 놓아도, 이 함수가
+        // 아래에서 slot 을 읽는 동안 다른 연결로 넘어가지 않게 핀을 하나 더 쥔다.
+        _table.AddPin(slot.handle.index);
         slot.recvOperation.ResetOverlapped();
         WSABUF buffer{.len = static_cast<ULONG>(writable.size()), .buf = reinterpret_cast<char*>(writable.data())};
         DWORD flags{};
-        if (WSARecv(static_cast<SOCKET>(slot.socket.Native()), &buffer, 1, nullptr, &flags,
-                    ToOverlapped(slot.recvOperation), nullptr) == SOCKET_ERROR &&
-            WSAGetLastError() != WSA_IO_PENDING)
-        {
-            return false;
-        }
-        // 걸기 전에 Disconnect 가 끼어들었으면 그 CancelIoEx 는 취소할 것이 없었다. 다시 취소한다(A안과 같다).
-        if (!_table.IsOpen(slot.handle))
+        const auto posted = WSARecv(static_cast<SOCKET>(slot.socket.Native()), &buffer, 1, nullptr, &flags,
+                                    ToOverlapped(slot.recvOperation), nullptr) != SOCKET_ERROR ||
+                            WSAGetLastError() == WSA_IO_PENDING;
+        return FinishPost(slot, posted);
+    }
+
+    // PostRecv·PostSend 끝: 걸기 전에 Disconnect 가 끼어들었으면 그 CancelIoEx 는 취소할 것이 없었으니 다시 취소하고
+    // (A안과 같다), 거는 동안 쥔 핀을 놓는다. 실패했으면 오류 번호를 부른 쪽이 읽을 수 있게 남긴다.
+    bool SessionPool::FinishPost(Slot& slot, const bool posted)
+    {
+        const auto error = posted ? 0 : WSAGetLastError();
+        if (posted && !_table.IsOpen(slot.handle))
         {
             CancelIoEx(reinterpret_cast<HANDLE>(slot.socket.Native()), nullptr); // NOLINT(performance-no-int-to-ptr)
         }
-        return true;
+        UnpinSlot(slot); // 걸린 I/O 가 이미 끝나 핀을 놓았으면 이것이 마지막: 여기서 정리된다
+        if (!posted)
+        {
+            WSASetLastError(error);
+        }
+        return posted;
     }
 
     void SessionPool::OnRecv(IoOperation& operation, const uint32_t bytes, const uint32_t error)
@@ -286,7 +312,16 @@ namespace Network
         }
         auto actual = reason;
         auto actualError = osError;
-        if (const auto cause = slot.closeCause.load(std::memory_order_acquire); cause != 0)
+        auto cause = slot.closeCause.load(std::memory_order_acquire);
+        // 다른 쪽(CloseSlot)이 먼저 끊었으면 그쪽이 "끊는 중"을 표시한 바로 뒤에 이유를 적는다. 그 사이에 여기 오면
+        // 이유가 아직 0 이라 Requested 로 잘못 알린다. 적을 때까지 잠깐 기다린다(그쪽은 핀을 쥔 채 다음 줄에서 적는다).
+        // 이유를 먼저 적고 끊는 중을 표시하면(A안) 옛 핸들이 다른 연결의 슬롯에 이유를 쓸 수 있어 C안은 이 순서다.
+        while (!closedHere && cause == 0)
+        {
+            std::this_thread::yield();
+            cause = slot.closeCause.load(std::memory_order_acquire);
+        }
+        if (cause != 0)
         {
             actual = static_cast<DisconnectReason>(static_cast<uint8_t>(cause & 0xFF));
             actualError = static_cast<uint32_t>(cause >> 32);
@@ -326,20 +361,14 @@ namespace Network
     }
     bool SessionPool::PostSend(Slot& slot)
     {
+        _table.AddPin(slot.handle.index); // PostRecv 와 같은 이유
         slot.sendOperation.ResetOverlapped();
         WSABUF buffer{.len = static_cast<ULONG>(slot.sending.size() - slot.sendOffset),
                       .buf = reinterpret_cast<char*>(slot.sending.data() + slot.sendOffset)};
-        if (WSASend(static_cast<SOCKET>(slot.socket.Native()), &buffer, 1, nullptr, 0, ToOverlapped(slot.sendOperation),
-                    nullptr) == SOCKET_ERROR &&
-            WSAGetLastError() != WSA_IO_PENDING)
-        {
-            return false;
-        }
-        if (!_table.IsOpen(slot.handle))
-        {
-            CancelIoEx(reinterpret_cast<HANDLE>(slot.socket.Native()), nullptr); // NOLINT(performance-no-int-to-ptr)
-        }
-        return true;
+        const auto posted = WSASend(static_cast<SOCKET>(slot.socket.Native()), &buffer, 1, nullptr, 0,
+                                    ToOverlapped(slot.sendOperation), nullptr) != SOCKET_ERROR ||
+                            WSAGetLastError() == WSA_IO_PENDING;
+        return FinishPost(slot, posted);
     }
 
     // 송신 핀을 쥔 채로 들어온다. 다시 걸면 그 송신이 이어받고, 끝내면 놓는다.

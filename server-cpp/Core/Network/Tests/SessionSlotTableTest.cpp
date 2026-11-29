@@ -85,6 +85,18 @@ TEST(SessionSlotTable, StaleHandleRejectedAfterRecycle)
     EXPECT_TRUE(table.TryPin(next));
 }
 
+// AddPin 은 끊는 중이어도 쥘 수 있고(이미 쥔 쪽만 부른다), 그 핀까지 놓아야 다시 쓰인다.
+TEST(SessionSlotTable, AddPinHoldsSlotUntilReleased)
+{
+    SessionSlotTable table{1};
+    const auto handle = MustAcquire(table); // 시작 핀
+    EXPECT_TRUE(table.Close(handle));       // 끊는 핀
+    table.AddPin(handle.index);             // 끊는 중이어도 더 쥔다
+    EXPECT_FALSE(UnpinAndRecycle(table, handle.index));
+    EXPECT_FALSE(UnpinAndRecycle(table, handle.index));
+    EXPECT_TRUE(UnpinAndRecycle(table, handle.index)); // AddPin 몫이 마지막
+}
+
 TEST(SessionSlotTable, OnlyFirstCloseSucceeds)
 {
     SessionSlotTable table{1};

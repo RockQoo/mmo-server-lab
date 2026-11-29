@@ -411,3 +411,22 @@ TEST(SessionPool, SlowReceiverOverflowDisconnects)
     EXPECT_TRUE(server.pool.Send(reused, hello));
     EXPECT_EQ(RecvExactly(next, hello.size()), hello);
 }
+
+// 엔진을 먼저 멈춰도(정해진 순서를 어김) 연결이 남은 풀의 소멸자는 멈추지 않는다. 남은 I/O 를 처리할 스레드가 없어
+// 슬롯 메모리는 일부러 남기고(OS 가 아직 쓸 수 있다) 소켓은 닫는다. 상대는 끊김을 본다.
+TEST(SessionPool, DestroyAfterEngineStoppedDoesNotHang)
+{
+    TestEvents events;
+    IoEngine engine("TestIocp", 2);
+    auto pool = std::make_unique<SessionPool>(engine, events, 4);
+    events.pool = pool.get();
+    auto listener = Listener::Open(engine, "127.0.0.1", 0,
+                                   [&pool](Socket socket) { EXPECT_TRUE(pool->Add(std::move(socket)).has_value()); });
+    ASSERT_TRUE(listener.has_value()) << listener.error();
+    const auto client = Connect((*listener)->Port());
+    ASSERT_TRUE(WaitUntil([&pool] { return pool->UsedCount() == 1; }));
+    (*listener)->Close();
+    engine.Stop();
+    pool.reset();
+    EXPECT_TRUE(ServerClosed(client));
+}

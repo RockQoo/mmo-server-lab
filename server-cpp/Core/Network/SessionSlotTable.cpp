@@ -94,6 +94,13 @@ namespace Network
         return false;
     }
 
+    void SessionSlotTable::AddPin(const uint32_t index) noexcept
+    {
+        DEBUG_ASSERT(index < _capacity, "슬롯 번호가 범위를 벗어났다");
+        const auto previous = _slots[index].state.fetch_add(PinOne, std::memory_order_acq_rel);
+        DEBUG_ASSERT(PinsOf(previous) > 0, "핀을 쥐지 않은 쪽이 AddPin 을 불렀다");
+    }
+
     bool SessionSlotTable::Unpin(const uint32_t index) noexcept
     {
         DEBUG_ASSERT(index < _capacity, "슬롯 번호가 범위를 벗어났다");

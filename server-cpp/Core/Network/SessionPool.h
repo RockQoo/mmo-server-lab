@@ -96,7 +96,8 @@ namespace Network
         void Finish(Slot& slot, DisconnectReason reason, uint32_t osError);
         // 처음 끊는 것이면 이유를 적고 걸린 I/O 를 모두 취소한다(Disconnect, 송신 실패, 상한 초과)
         bool CloseSlot(SessionHandle handle, DisconnectReason reason, uint32_t osError) noexcept;
-        bool PostSend(Slot& slot); // slot.sending[sendOffset..] 을 보낸다. 송신 핀을 쥔 채로 부른다
+        bool PostSend(Slot& slot);                // slot.sending[sendOffset..] 을 보낸다. 송신 핀을 쥔 채로 부른다
+        bool FinishPost(Slot& slot, bool posted); // PostRecv·PostSend 끝(다시 취소, 거는 동안 쥔 핀 놓기)
         static void OnSend(IoOperation& operation, uint32_t bytes, uint32_t error);
         void UnpinSlot(Slot& slot);
 
