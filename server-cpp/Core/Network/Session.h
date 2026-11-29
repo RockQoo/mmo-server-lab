@@ -115,6 +115,13 @@ namespace Network
         // 보내기 버퍼)이 상한을 넘으면 SendOverflow 로 끊고 false. 어느 스레드에서 불러도 복사하기 전에 검사한다.
         bool Send(std::span<const std::byte> packet);
 
+        // 세션 번호. 프로세스 안에서 1 부터 차례로 매기고 다시 쓰지 않는다. 같은 세션의 일을 같은 Lane 으로 보내는 키,
+        // 로그에 쓴다. 0 은 쓰지 않는다(없음).
+        [[nodiscard]] uint64_t Id() const noexcept
+        {
+            return _id;
+        }
+
         [[nodiscard]] bool IsConnected() const noexcept
         {
             return !_disconnecting.load(std::memory_order_acquire);
@@ -138,6 +145,7 @@ namespace Network
         static void OnSend(IoOperation& operation, uint32_t bytes, uint32_t error); // IOCP 스레드: Lane 에 넘김
         void HandleSend(uint32_t bytes, uint32_t error);                            // Lane
 
+        uint64_t _id;
         Socket _socket; // 세션이 사라질 때 닫는다(그 전에는 다른 스레드가 쓰는 중일 수 있다)
         SessionEvents& _events;
         Messaging::Lane& _lane;

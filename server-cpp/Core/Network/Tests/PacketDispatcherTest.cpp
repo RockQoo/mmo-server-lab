@@ -1,0 +1,219 @@
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <span>
+#include <vector>
+
+#include "Messaging/LaneGroupKind.h"
+#include "Messaging/LaneGroupSet.h"
+#include "Network/IoEngine.h"
+#include "Network/Listener.h"
+#include "Network/PacketDispatcher.h"
+#include "Network/Session.h"
+#include "Network/Tests/TestClient.h"
+
+using Messaging::LaneGroupKind;
+using Network::DisconnectReason;
+using Network::IoEngine;
+using Network::Listener;
+using Network::PacketDispatcher;
+using Network::PacketHeader;
+using Network::Session;
+using Network::Socket;
+using namespace TestClient;
+
+namespace
+{
+    constexpr uint16_t EchoId{0x0101};
+    constexpr uint16_t RecordId{0x0102};
+
+    // Network Lane 의 OnPacket 이 Dispatcher 에 넘기고, 모르는 번호면 끊는다(서버가 할 일).
+    class DispatchEvents final : public Network::SessionEvents
+    {
+    public:
+        explicit DispatchEvents(const PacketDispatcher& dispatcherIn) : dispatcher{dispatcherIn}
+        {
+        }
+        DispatchEvents(const DispatchEvents&) = delete;
+        DispatchEvents& operator=(const DispatchEvents&) = delete;
+        DispatchEvents(DispatchEvents&&) = delete;
+        DispatchEvents& operator=(DispatchEvents&&) = delete;
+        ~DispatchEvents() = default;
+
+        void OnPacket(Session& session, const PacketHeader header, const std::span<const std::byte> body) override
+        {
+            if (!dispatcher.Dispatch(session, header, body))
+            {
+                unknown.fetch_add(1, std::memory_order_relaxed);
+                session.Disconnect();
+            }
+        }
+
+        void OnDisconnected(Session& /*session*/, const DisconnectReason /*reason*/, uint32_t /*osError*/) override
+        {
+            disconnects.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        const PacketDispatcher& dispatcher;
+        std::atomic<uint32_t> unknown{};
+        std::atomic<uint32_t> disconnects{};
+    };
+
+    // 엔진 + Network 그룹(2) + Basic 그룹(3) + Listener. 처리 함수는 시험마다 Register 한 뒤 Open 한다.
+    struct Server
+    {
+        Server() = default;
+        Server(const Server&) = delete;
+        Server& operator=(const Server&) = delete;
+        Server(Server&&) = delete;
+        Server& operator=(Server&&) = delete;
+        ~Server()
+        {
+            if (listener)
+            {
+                listener->Close(); // 엔진보다 먼저
+            }
+        }
+
+        void Open()
+        {
+            auto opened = Listener::Open(engine, "127.0.0.1", 0,
+                                         [this](Socket socket)
+                                         {
+                                             auto session = Session::Start(engine, std::move(socket), events,
+                                                                           network.LaneFor(nextKey.fetch_add(1)));
+                                             EXPECT_TRUE(session.has_value()) << (session ? "" : session.error());
+                                         });
+            ASSERT_TRUE(opened.has_value()) << (opened ? "" : opened.error());
+            listener = std::move(*opened);
+        }
+
+        // Basic 그룹의 Lane 중 하나에서 도는가
+        bool InBasicLane() const noexcept
+        {
+            for (auto i = std::size_t{}; i < basic.Count(); ++i)
+            {
+                if (basic.At(i).IsInLane())
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        PacketDispatcher dispatcher;       // 그룹보다 먼저 사라져도 된다(넘긴 일이 처리 함수를 쥔다)
+        DispatchEvents events{dispatcher}; // 엔진보다 오래
+        Messaging::LaneGroupSet groups;    // 엔진보다 오래(멈추는 순서: IoEngine → Lane)
+        Messaging::LaneGroup& network = groups.Add(LaneGroupKind::Network, 2);
+        Messaging::LaneGroup& basic = groups.Add(LaneGroupKind::Basic, 3);
+        IoEngine engine = IoEngine("TestIocp", 2); // 중괄호면 C4868
+        std::atomic<uint64_t> nextKey{};
+        std::unique_ptr<Listener> listener;
+    };
+} // namespace
+
+TEST(PacketDispatcher, ContainsOnlyRegisteredIds)
+{
+    Messaging::LaneGroupSet groups;
+    auto& basic = groups.Add(LaneGroupKind::Basic, 1);
+    PacketDispatcher dispatcher;
+    dispatcher.Register(EchoId, basic, [](Session&, PacketHeader, std::span<const std::byte>) {});
+    EXPECT_TRUE(dispatcher.Contains(EchoId));
+    EXPECT_FALSE(dispatcher.Contains(RecordId));
+}
+
+// 등록한 번호는 Basic 그룹의 Lane 에서 처리되고, 거기서 Send 한 답이 돌아온다.
+TEST(PacketDispatcher, RunsHandlerInGroupLaneAndRepliesFromThere)
+{
+    Server server;
+    std::atomic<bool> outsideBasic{};
+    server.dispatcher.Register(
+        EchoId, server.basic,
+        [&server, &outsideBasic](Session& session, const PacketHeader header, const std::span<const std::byte> body)
+        {
+            if (!server.InBasicLane())
+            {
+                outsideBasic.store(true);
+            }
+            auto reply = Packet(header.id, {body.begin(), body.end()});
+            EXPECT_TRUE(session.Send(reply));
+        });
+    server.Open();
+    const auto client = Connect(server.listener->Port());
+    const auto packet = Packet(EchoId, Body({1, 2, 3, 4}));
+    for (auto i = int32_t{0}; i < 20; ++i)
+    {
+        Send(client, packet);
+    }
+    for (auto i = int32_t{0}; i < 20; ++i)
+    {
+        EXPECT_EQ(RecvExactly(client, packet.size()), packet);
+    }
+    EXPECT_FALSE(outsideBasic.load());
+    EXPECT_EQ(server.events.unknown.load(), 0u);
+}
+
+// 같은 세션의 패킷은 받은 순서대로 처리된다(같은 Lane). 세션 여러 개가 Basic Lane 3개에 나뉘어도 세션마다 순서가 맞다.
+TEST(PacketDispatcher, KeepsOrderPerSession)
+{
+    constexpr auto Clients = std::size_t{4};
+    constexpr auto PerClient = std::size_t{500};
+    Server server;
+    std::mutex mutex;
+    std::map<uint64_t, std::vector<uint32_t>> seen; // 세션 Id → 받은 순번
+    std::atomic<std::size_t> handled{};
+    server.dispatcher.Register(RecordId, server.basic,
+                               [&](Session& session, PacketHeader, const std::span<const std::byte> body)
+                               {
+                                   const auto n =
+                                       static_cast<uint32_t>(body[0]) | (static_cast<uint32_t>(body[1]) << 8);
+                                   {
+                                       const std::scoped_lock lock{mutex};
+                                       seen[session.Id()].push_back(n);
+                                   }
+                                   handled.fetch_add(1);
+                               });
+    server.Open();
+    auto clients = std::vector<Socket>{};
+    for (auto c = std::size_t{}; c < Clients; ++c)
+    {
+        clients.push_back(Connect(server.listener->Port()));
+    }
+    for (auto i = std::size_t{}; i < PerClient; ++i)
+    {
+        for (const auto& client : clients)
+        {
+            Send(client, Packet(RecordId, Body({static_cast<uint8_t>(i & 0xFF), static_cast<uint8_t>(i >> 8)})));
+        }
+    }
+    ASSERT_TRUE(WaitUntil([&] { return handled.load() == Clients * PerClient; }));
+    const std::scoped_lock lock{mutex};
+    ASSERT_EQ(seen.size(), Clients);
+    auto expected = std::vector<uint32_t>(PerClient);
+    for (auto i = std::size_t{}; i < PerClient; ++i)
+    {
+        expected[i] = static_cast<uint32_t>(i);
+    }
+    for (const auto& [id, order] : seen)
+    {
+        EXPECT_EQ(order, expected) << "session " << id;
+    }
+}
+
+// 모르는 번호면 Dispatch 가 false 라 서버가 끊는다.
+TEST(PacketDispatcher, UnknownIdIsRejected)
+{
+    Server server;
+    server.dispatcher.Register(EchoId, server.basic, [](Session&, PacketHeader, std::span<const std::byte>) {});
+    server.Open();
+    const auto client = Connect(server.listener->Port());
+    Send(client, Packet(0x0999, Body({1})));
+    EXPECT_TRUE(ServerClosed(client));
+    EXPECT_EQ(server.events.unknown.load(), 1u);
+    EXPECT_TRUE(WaitUntil([&] { return server.events.disconnects.load() == 1; }));
+}

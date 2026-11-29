@@ -226,6 +226,8 @@ add_library(Network STATIC
     Core/Network/IoEngine.h
     Core/Network/Listener.cpp
     Core/Network/Listener.h
+    Core/Network/PacketDispatcher.cpp
+    Core/Network/PacketDispatcher.h
     Core/Network/PacketFramer.h
     Core/Network/PacketHeader.h
     Core/Network/RecvBuffer.h
@@ -245,6 +247,7 @@ set_target_properties(Network PROPERTIES FOLDER Core/Network)
 add_executable(NetworkTests
     Core/Network/Tests/IocpCoreTest.cpp
     Core/Network/Tests/ListenerTest.cpp
+    Core/Network/Tests/PacketDispatcherTest.cpp
     Core/Network/Tests/PacketFramerTest.cpp
     Core/Network/Tests/RecvBufferTest.cpp
     Core/Network/Tests/SessionPoolTest.cpp

@@ -18,6 +18,8 @@ namespace Network
             return reinterpret_cast<OVERLAPPED*>(operation.overlapped.data());
         }
 
+        std::atomic<uint64_t> g_nextSessionId{1}; // Session::Id. 64비트라 다 쓸 일이 없다
+
         // _closeCause: 아래 8비트 = 이유(None = 아직 없음), 위 32비트 = OS 오류
         constexpr uint64_t EncodeCause(const DisconnectReason reason, const uint32_t osError) noexcept
         {
@@ -27,8 +29,8 @@ namespace Network
 
     Session::Session(PrivateTag, Socket socket, SessionEvents& events, Messaging::Lane& lane,
                      const std::size_t maxPacketSize, const std::size_t maxSendQueueBytes)
-        : _socket{std::move(socket)}, _events{events}, _lane{lane}, _framer{maxPacketSize}, _recv{maxPacketSize},
-          _maxSendQueueBytes{maxSendQueueBytes}
+        : _id{g_nextSessionId.fetch_add(1, std::memory_order_relaxed)}, _socket{std::move(socket)}, _events{events},
+          _lane{lane}, _framer{maxPacketSize}, _recv{maxPacketSize}, _maxSendQueueBytes{maxSendQueueBytes}
     {
         // 초기화 목록에서 this 를 넘기면 C4355
         _recvOperation = IoOperation(&OnRecv, this);
