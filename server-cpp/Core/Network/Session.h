@@ -5,11 +5,11 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <string>
 #include <vector>
 
+#include "Messaging/Lane.h"
 #include "Network/IoEngine.h"
 #include "Network/PacketFramer.h"
 #include "Network/PacketHeader.h"
@@ -24,15 +24,24 @@
 // 마지막 완료를 처리하면 사라진다. 완료 통지가 지워진 세션을 가리키는 일이 없다. 게임 코드는 shared_ptr 이나 weak_ptr
 // 로 들고 있는다.
 //
-//     auto session = Network::Session::Start(engine, std::move(socket), events);
+//     auto& lane = groups.Get(LaneGroupKind::Network).LaneFor(key);  // 세션의 Network Lane(키 = 세션)
+//     auto session = Network::Session::Start(engine, std::move(socket), events, lane);
 //     session->Send(packet);   // 머리까지 쓴 완성 패킷. 어느 스레드에서든
 //     session->Disconnect();   // 어느 스레드에서든. 끊김은 OnDisconnected 로 알린다
 //
-// 송신: Send 는 패킷을 세션의 보낼 줄에 복사하고 바로 돌아온다. WSASend 는 한 번에 하나만 걸고, 그것이 끝나면 그사이
-// 쌓인 것을 한 번에 보낸다(보낸 순서 = 도착 순서). 상대가 받지 않아 쌓인 양이 상한을 넘으면 SendOverflow 로 끊는다.
+// 스레드(Network 그룹, docs/journal/network-group.html): IOCP 스레드는 완료를 꺼내 세션의 Network Lane 에 넘기기만
+// 한다. 받은 바이트 자르기, OnPacket, 보내기 버퍼, WSASend 는 모두 그 Lane 에서 돈다. 그래서 보내기 버퍼에 락이 없다.
+//
+// 송신(묶음 끝 보내기): Lane 안에서 부른 Send 는 보내기 버퍼에 쌓기만 하고, 처음 한 번만 Flush 일을 Lane 에 하나 더
+// 넣는다. Flush 는 지금 묶음의 다른 일(다른 수신 완료의 OnPacket 들) 뒤에 돌아 쌓인 것을 WSASend 한 번에 보낸다.
+// WSASend 는 한 번에 하나만 걸고, 그것이 끝나면 그사이 쌓인 것을 한 번에 보낸다(보낸 순서 = 도착 순서).
+// Lane 밖에서 부른 Send 는 패킷을 복사해 Lane 에 넘긴다. 상대가 받지 않아 쌓인 양이 상한을 넘으면 SendOverflow 로
+// 끊는다.
 //
 // 규칙
-//   - OnPacket·OnDisconnected 는 IOCP 스레드에서 돈다. 한 세션의 이벤트는 한 번에 하나씩, 받은 순서대로다.
+//   - OnPacket·OnDisconnected 는 세션의 Network Lane 에서 돈다. 한 세션의 이벤트는 한 번에 하나씩, 받은 순서대로다.
+//   - Lane 은 세션이 걸어 둔 I/O 가 끝날 때까지 돌아야 한다. 멈추는 순서: IoEngine → Lane(흐름 순서). Lane 이 먼저
+//     멈추면 그 뒤 완료는 버려진다(세션은 OnDisconnected 없이 사라진다).
 //   - body 는 OnPacket 안에서만 유효하다(수신 버퍼를 가리킨다). 남기려면 복사하거나 역직렬화한다.
 //   - SessionEvents 는 모든 세션보다 오래 살아야 한다.
 //   - Disconnect 는 바로 끊는다: 보낼 줄에 남은 것과 보내는 중인 것은 버린다(다 보내고 끊기는 나중에 추가).
@@ -80,12 +89,13 @@ namespace Network
         // socket 을 엔진에 붙이고 첫 수신을 건다. 실패하면 오류 글(이벤트는 불리지 않는다).
         // maxPacketSize: 이 연결의 최대 패킷(머리 포함). 수신 버퍼도 이 크기다(클라이언트 연결은 작게 둘 수 있다).
         // maxSendQueueBytes: 보내지 못하고 쌓인 바이트 상한. 넘으면 SendOverflow 로 끊는다.
+        // lane: 이 세션의 Network Lane. 세션보다 오래 살아야 한다.
         static std::expected<std::shared_ptr<Session>, std::string> Start(
-            IoEngine& engine, Socket socket, SessionEvents& events, std::size_t maxPacketSize = MaxPacketSize,
-            std::size_t maxSendQueueBytes = DefaultMaxSendQueueBytes);
+            IoEngine& engine, Socket socket, SessionEvents& events, Messaging::Lane& lane,
+            std::size_t maxPacketSize = MaxPacketSize, std::size_t maxSendQueueBytes = DefaultMaxSendQueueBytes);
 
         // make_shared 를 쓰려고 public 이지만 PrivateTag 때문에 밖에서는 만들 수 없다(Start 를 쓴다).
-        Session(PrivateTag, Socket socket, SessionEvents& events, std::size_t maxPacketSize,
+        Session(PrivateTag, Socket socket, SessionEvents& events, Messaging::Lane& lane, std::size_t maxPacketSize,
                 std::size_t maxSendQueueBytes);
         ~Session();
 
@@ -98,8 +108,10 @@ namespace Network
         // 어느 스레드에서든(OnPacket 안에서도) 불러도 되고 두 번 불러도 된다.
         void Disconnect() noexcept;
 
-        // 완성 패킷(머리 포함, 머리의 크기 = packet.size())을 보낼 줄에 복사한다. 어느 스레드에서든(OnPacket 안에서도)
-        // 불러도 된다. 끊겼거나 끊기는 중이면 false(보내지 않는다). 상한을 넘으면 SendOverflow 로 끊고 false.
+        // 완성 패킷(머리 포함, 머리의 크기 = packet.size())을 보내기 버퍼에 복사한다. 어느 스레드에서든(OnPacket
+        // 안에서도) 불러도 된다. 끊겼거나 끊기는 중이면 false(보내지 않는다). Lane 안에서 불렀을 때 상한을 넘으면
+        // SendOverflow 로 끊고 false. Lane 밖에서 불렀으면 Lane 에 넘긴 것까지만 알 수 있어, 상한 초과는 Lane 에서 끊는
+        // 것으로만 보인다.
         bool Send(std::span<const std::byte> packet);
 
         [[nodiscard]] bool IsConnected() const noexcept
@@ -113,14 +125,19 @@ namespace Network
         void CancelAll() noexcept;
 
         bool PostRecv();
-        static void OnRecv(IoOperation& operation, uint32_t bytes, uint32_t error);
+        static void OnRecv(IoOperation& operation, uint32_t bytes, uint32_t error); // IOCP 스레드: Lane 에 넘김
+        void HandleRecv(uint32_t bytes, uint32_t error);                            // Lane
         void Finish(DisconnectReason reason, uint32_t osError);
 
-        void PostSend(); // _sending[_sendOffset..] 을 보낸다
-        static void OnSend(IoOperation& operation, uint32_t bytes, uint32_t error);
+        bool Enqueue(std::span<const std::byte> packet); // Lane: 보내기 버퍼에 쌓고 Flush 를 한 번 넣는다
+        void Flush();                                    // Lane: 걸린 송신이 없으면 쌓인 것을 보낸다
+        void PostSend();                                 // Lane: _sending[_sendOffset..] 을 보낸다
+        static void OnSend(IoOperation& operation, uint32_t bytes, uint32_t error); // IOCP 스레드: Lane 에 넘김
+        void HandleSend(uint32_t bytes, uint32_t error);                            // Lane
 
         Socket _socket; // 세션이 사라질 때 닫는다(그 전에는 다른 스레드가 쓰는 중일 수 있다)
         SessionEvents& _events;
+        Messaging::Lane& _lane;
         PacketFramer _framer;
         RecvBuffer _recv;
         IoOperation _recvOperation;
@@ -129,12 +146,12 @@ namespace Network
         // 처음 끊은 쪽의 이유(None = 아직 없음)와 OS 오류를 한 값에 담는다(둘을 따로 쓰면 그 사이에 읽힐 수 있다)
         std::atomic<uint64_t> _closeCause{0};
 
-        // 송신. _sendMutex 가 _sendQueue·_sendPosted 를 지킨다. _sending·_sendOffset 은 걸린 송신(하나뿐)만 만진다.
-        std::mutex _sendMutex;
+        // 송신. 아래는 모두 Lane 만 만진다(락 없음).
         std::vector<std::byte> _sendQueue; // Send 가 쌓는 곳
         std::vector<std::byte> _sending;   // 보내는 중인 것(완료되면 _sendQueue 와 바꾼다. 용량은 남아 재할당 없음)
         std::size_t _sendOffset{};         // _sending 에서 이미 보낸 바이트(일부만 보내고 완료된 경우)
-        bool _sendPosted{};                // WSASend 가 걸려 있다(또는 곧 걸린다)
+        bool _sendPosted{};                // WSASend 가 걸려 있다(완료를 Lane 에서 처리할 때까지)
+        bool _flushPosted{};               // Flush 일을 Lane 에 넣었고 아직 돌지 않았다
         std::size_t _maxSendQueueBytes;
         IoOperation _sendOperation;
         std::shared_ptr<Session> _sendSelf; // 걸어 둔 송신이 쥐는 참조. 송신 완료에서 놓는다

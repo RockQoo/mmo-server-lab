@@ -2,7 +2,10 @@
 // 고른다. EchoClient(C++·C#)가 부하를 건다. 2초마다 연결 수와 프로세스 메모리(working set)를 찍는다(④).
 // C# server-cs/Tools/EchoServer 와 같은 역할. A·C 비교가 끝나 진 쪽을 지울 때 --session 도 없앤다.
 //
-//     EchoServer --port 7000 --session A|C --threads 8
+//     EchoServer --port 7000 --session A|C --threads 8 [--lanes 8]
+//
+// A안은 Network 그룹 구조(docs/journal/network-group.html)다: IOCP 스레드 --threads 개는 완료만 꺼내 넘기고, 받기·에코·
+// 보내기는 세션의 Network Lane(--lanes 개, 키 = 접속 순번)에서 돈다. C안은 아직 IOCP 스레드에서 다 한다.
 
 #include <array>
 #include <atomic>
@@ -18,6 +21,8 @@
 #include <thread>
 #include <vector>
 
+#include "Messaging/LaneGroupKind.h"
+#include "Messaging/LaneGroupSet.h"
 #include "Network/IoEngine.h"
 #include "Network/Listener.h"
 #include "Network/PacketHeader.h"
@@ -38,6 +43,7 @@ namespace
         uint16_t port{7000};
         char session{'A'};
         uint32_t threads{8};
+        uint32_t lanes{8};          // A안 Network Lane 수
         uint32_t maxSessions{4096}; // C안 슬롯 수
     };
 
@@ -59,6 +65,10 @@ namespace
             else if (name == "--threads")
             {
                 options.threads = static_cast<uint32_t>(std::stoul(std::string{value}));
+            }
+            else if (name == "--lanes")
+            {
+                options.lanes = static_cast<uint32_t>(std::stoul(std::string{value}));
             }
             else if (name == "--max-sessions")
             {
@@ -167,7 +177,8 @@ namespace
 int main(const int32_t argc, char** argv)
 {
     const auto options = ParseOptions(argc, argv);
-    std::printf("C++ EchoServer session=%c threads=%u port=%u\n", options.session, options.threads, options.port);
+    std::printf("C++ EchoServer session=%c threads=%u lanes=%u port=%u\n", options.session, options.threads,
+                options.lanes, options.port);
 
     if (options.session == 'C')
     {
@@ -191,12 +202,17 @@ int main(const int32_t argc, char** argv)
         ReportForever("C", [&pool] { return pool.UsedCount(); });
     }
 
-    EchoEventsA events;                                      // 세션보다 오래
+    EchoEventsA events;             // 세션보다 오래
+    Messaging::LaneGroupSet groups; // 엔진보다 오래(멈추는 순서: IoEngine → Lane)
+    auto& network = groups.Add(Messaging::LaneGroupKind::Network, options.lanes);
     Network::IoEngine engine("EchoServer", options.threads); // NOLINT(misc-const-correctness)
+    std::atomic<uint64_t> nextKey{};                         // onAccept 는 여러 IOCP 스레드에서 동시에 불린다
     auto listener = Network::Listener::Open(engine, "127.0.0.1", options.port,
-                                            [&engine, &events](Network::Socket socket)
+                                            [&engine, &events, &network, &nextKey](Network::Socket socket)
                                             {
-                                                if (Network::Session::Start(engine, std::move(socket), events))
+                                                auto& lane =
+                                                    network.LaneFor(nextKey.fetch_add(1, std::memory_order_relaxed));
+                                                if (Network::Session::Start(engine, std::move(socket), events, lane))
                                                 {
                                                     events.connected.fetch_add(1, std::memory_order_relaxed);
                                                 }

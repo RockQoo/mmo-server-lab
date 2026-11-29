@@ -239,7 +239,7 @@ add_library(Network STATIC
     Core/Network/Socket.cpp
     Core/Network/Socket.h
 )
-target_link_libraries(Network PUBLIC Base PRIVATE ntdll ws2_32) # ntdll: RtlNtStatusToDosError(완료 결과 → 오류 번호), ws2_32: Winsock
+target_link_libraries(Network PUBLIC Base Messaging PRIVATE ntdll ws2_32) # ntdll: RtlNtStatusToDosError(완료 결과 → 오류 번호), ws2_32: Winsock
 set_target_properties(Network PROPERTIES FOLDER Core/Network)
 
 add_executable(NetworkTests

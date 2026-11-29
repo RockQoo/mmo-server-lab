@@ -2,11 +2,12 @@
 // 보낸다. 본문 앞 8바이트에 보낸 시각(steady_clock, ns)을 넣어 왕복 지연을 잰다. 서버는 바이트를 그대로 돌려주기만 해서
 // 어느 언어의 EchoServer 에도 붙는다. 측정 방식은 C# server-cs/Tools/EchoClient 와 같다(performance.html 계획 I ①).
 //
-//     EchoClient --port 7000 --connections 64 --depth 4 --size 64 --warmup 1 --seconds 3 --threads 4
+//     EchoClient --port 7000 --connections 64 --depth 4 --size 64 --warmup 1 --seconds 3 --threads 4 [--iocp 2]
 //
 // 지연 분포는 연결마다 자기 칸 배열에 넣고 끝에 합친다(한 연결의 이벤트는 한 번에 하나라 다툼이 없다). 칸 나누기는
 // Metrics::LatencyHistogram 과 같다(C# 과 같은 칸).
-// 접속은 막히는 connect() 로 한다: Core 에 아직 Connector(ConnectEx)가 없다. 생기면 바꾼다.
+// 스레드는 서버와 같은 Network 그룹 구조다: IOCP 스레드 --iocp 개는 완료만 넘기고, 연결의 일은 Network Lane(--threads
+// 개)에서. 접속은 막히는 connect() 로 한다: Core 에 아직 Connector(ConnectEx)가 없다. 생기면 바꾼다.
 
 #include <array>
 #include <atomic>
@@ -25,6 +26,8 @@
 #include <thread>
 #include <vector>
 
+#include "Messaging/LaneGroupKind.h"
+#include "Messaging/LaneGroupSet.h"
 #include "Metrics/LatencyHistogram.h"
 #include "Network/IoEngine.h"
 #include "Network/PacketHeader.h"
@@ -59,7 +62,8 @@ namespace
         uint32_t size{64};
         uint32_t warmup{1};
         uint32_t seconds{3};
-        uint32_t threads{4};
+        uint32_t threads{4}; // Network Lane 수
+        uint32_t iocp{2};    // IOCP 스레드 수
     };
 
     Options ParseOptions(const int32_t argc, char** argv)
@@ -97,6 +101,10 @@ namespace
             {
                 options.threads = value;
             }
+            else if (name == "--iocp")
+            {
+                options.iocp = value;
+            }
         }
         options.size = std::max<uint32_t>(options.size, Network::PacketHeaderSize + sizeof(int64_t));
         if (options.size > Network::MaxPacketSize)
@@ -113,7 +121,7 @@ namespace
     }
 
     // 연결 하나. 이벤트는 한 번에 하나씩 오므로(Session 규칙) 측정 칸은 잠금 없이 고친다. 보낼 패킷(_packet)만은
-    // 처음 depth 개를 보내는 메인 스레드와 에코를 받은 IOCP 스레드가 같이 쓰므로 _sendMutex 로 막는다(C# 과 같다).
+    // 처음 depth 개를 보내는 메인 스레드와 에코를 받은 Network Lane 이 같이 쓰므로 _sendMutex 로 막는다(C# 과 같다).
     class Connection final : public Network::SessionEvents
     {
     public:
@@ -128,9 +136,9 @@ namespace
         Connection& operator=(Connection&&) = delete;
         ~Connection() = default;
 
-        void Start(Network::IoEngine& engine, Network::Socket socket)
+        void Start(Network::IoEngine& engine, Network::Socket socket, Messaging::Lane& lane)
         {
-            auto started = Network::Session::Start(engine, std::move(socket), *this);
+            auto started = Network::Session::Start(engine, std::move(socket), *this, lane);
             if (started)
             {
                 _session = std::move(*started);
@@ -245,7 +253,9 @@ int main(const int argc, char** argv)
 {
     const auto options = ParseOptions(argc, argv);
     auto connections = std::vector<std::unique_ptr<Connection>>{}; // 엔진보다 오래 산다(이벤트를 받는 쪽)
-    Network::IoEngine engine("EchoClient", options.threads);       // NOLINT(misc-const-correctness)
+    Messaging::LaneGroupSet groups;                                // 엔진보다 오래(멈추는 순서: IoEngine → Lane)
+    auto& network = groups.Add(Messaging::LaneGroupKind::Network, options.threads);
+    Network::IoEngine engine("EchoClient", options.iocp); // NOLINT(misc-const-correctness)
     for (auto i = uint32_t{}; i < options.connections; ++i)
     {
         auto socket = Connect(options.port);
@@ -254,7 +264,7 @@ int main(const int argc, char** argv)
             return 1;
         }
         connections.push_back(std::make_unique<Connection>(options.size));
-        connections.back()->Start(engine, std::move(socket));
+        connections.back()->Start(engine, std::move(socket), network.LaneFor(uint64_t{i}));
     }
     for (const auto& connection : connections)
     {
@@ -278,7 +288,7 @@ int main(const int argc, char** argv)
     {
         connection->Stop();
     }
-    // 끊김을 기다린 뒤 엔진을 멈추고 읽는다. 엔진 스레드가 모두 끝나야 콜백이 칸을 더 고치지 않는다(시간 안에 안 끊긴
+    // 끊김을 기다린 뒤 엔진과 Lane 을 멈추고 읽는다. 둘 다 끝나야 콜백이 칸을 더 고치지 않는다(시간 안에 안 끊긴
     // 연결이 있어도 읽기가 겹치지 않는다).
     const auto deadline = Clock::now() + std::chrono::seconds{5};
     auto timedOut = uint32_t{};
@@ -291,6 +301,7 @@ int main(const int argc, char** argv)
         timedOut += connection->disconnected.load(std::memory_order_acquire) ? 0 : 1;
     }
     engine.Stop();
+    groups.Stop();
     if (timedOut > 0)
     {
         std::printf("warning: %u connection(s) did not disconnect within 5s\n", timedOut);

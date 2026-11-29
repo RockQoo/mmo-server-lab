@@ -25,9 +25,9 @@ namespace Network
         }
     } // namespace
 
-    Session::Session(PrivateTag, Socket socket, SessionEvents& events, const std::size_t maxPacketSize,
-                     const std::size_t maxSendQueueBytes)
-        : _socket{std::move(socket)}, _events{events}, _framer{maxPacketSize}, _recv{maxPacketSize},
+    Session::Session(PrivateTag, Socket socket, SessionEvents& events, Messaging::Lane& lane,
+                     const std::size_t maxPacketSize, const std::size_t maxSendQueueBytes)
+        : _socket{std::move(socket)}, _events{events}, _lane{lane}, _framer{maxPacketSize}, _recv{maxPacketSize},
           _maxSendQueueBytes{maxSendQueueBytes}
     {
         // 초기화 목록에서 this 를 넘기면 C4355
@@ -38,7 +38,7 @@ namespace Network
     Session::~Session() = default; // _socket 이 닫힌다
 
     std::expected<std::shared_ptr<Session>, std::string> Session::Start(IoEngine& engine, Socket socket,
-                                                                        SessionEvents& events,
+                                                                        SessionEvents& events, Messaging::Lane& lane,
                                                                         const std::size_t maxPacketSize,
                                                                         const std::size_t maxSendQueueBytes)
     {
@@ -52,7 +52,9 @@ namespace Network
             return std::unexpected(std::format("CreateIoCompletionPort(session) failed ({})", GetLastError()));
         }
         auto session =
-            std::make_shared<Session>(PrivateTag{}, std::move(socket), events, maxPacketSize, maxSendQueueBytes);
+            std::make_shared<Session>(PrivateTag{}, std::move(socket), events, lane, maxPacketSize, maxSendQueueBytes);
+        // 첫 수신은 부른 스레드에서 건다. 그 완료부터는 Lane 에서 처리하므로 수신 버퍼를 두 스레드가 동시에 만지지
+        // 않는다.
         if (!session->PostRecv())
         {
             return std::unexpected(std::format("first WSARecv failed (WSA {})", WSAGetLastError()));
@@ -76,7 +78,7 @@ namespace Network
         }
     }
 
-    // 걸어 둔 수신·송신을 취소한다 → 오류로 완료 → OnRecv 가 Finish. 소켓은 닫지 않는다(완료가 아직 쓰는 중일 수
+    // 걸어 둔 수신·송신을 취소한다 → 오류로 완료 → HandleRecv 가 Finish. 소켓은 닫지 않는다(완료가 아직 쓰는 중일 수
     // 있다). 닫는 것은 세션이 사라질 때다. 부르는 쪽은 세션 참조를 쥐고 있으므로 이 사이 소켓은 살아 있다.
     void Session::CancelAll() noexcept
     {
@@ -88,35 +90,51 @@ namespace Network
         ASSERT(packet.size() >= PacketHeaderSize &&
                    ReadPacketHeader(packet.first<PacketHeaderSize>()).size == packet.size(),
                "Send 는 머리까지 쓴 완성 패킷을 받는다(머리의 크기 = packet.size())");
-        auto overflow = false;
+        if (!IsConnected())
         {
-            const std::scoped_lock lock{_sendMutex};
-            if (!IsConnected())
-            {
-                return false;
-            }
-            if (_sendQueue.size() + packet.size() > _maxSendQueueBytes)
-            {
-                overflow = true;
-            }
-            else
-            {
-                _sendQueue.insert(_sendQueue.end(), packet.begin(), packet.end());
-                if (_sendPosted)
-                {
-                    return true; // 걸린 송신이 끝나면 같이 보낸다
-                }
-                _sendPosted = true;
-                std::swap(_sendQueue, _sending); // _sending 은 비어 있었다(걸린 송신이 없으므로)
-            }
+            return false;
         }
-        if (overflow)
+        if (_lane.IsInLane())
+        {
+            return Enqueue(packet); // 보통 길: OnPacket 안(같은 Lane)에서 답을 보낸다
+        }
+        // Lane 밖(다른 그룹, 다른 스레드): 패킷을 복사해 Lane 에 넘긴다. 보내기 버퍼는 Lane 만 만진다.
+        return _lane.Post([self = shared_from_this(), copy = std::vector<std::byte>(packet.begin(), packet.end())]
+                          { static_cast<void>(self->Enqueue(copy)); });
+    }
+
+    bool Session::Enqueue(const std::span<const std::byte> packet)
+    {
+        DEBUG_ASSERT(_lane.IsInLane(), "보내기 버퍼는 세션의 Lane 에서만 만진다");
+        if (!IsConnected())
+        {
+            return false;
+        }
+        if (_sendQueue.size() + packet.size() > _maxSendQueueBytes)
         {
             Close(DisconnectReason::SendOverflow, 0);
             return false;
         }
-        PostSend();
+        _sendQueue.insert(_sendQueue.end(), packet.begin(), packet.end());
+        // 걸린 송신이 있으면 그 완료가 보낸다. 없으면 Flush 를 한 번만 넣는다: 지금 묶음의 다른 일 뒤에 돌아 그사이
+        // 쌓인 것을 같이 보낸다(묶음 끝 보내기).
+        if (!_sendPosted && !_flushPosted)
+        {
+            _flushPosted = _lane.Post([self = shared_from_this()] { self->Flush(); });
+        }
         return true;
+    }
+
+    void Session::Flush()
+    {
+        _flushPosted = false;
+        if (_sendPosted || _sendQueue.empty() || !IsConnected())
+        {
+            return;
+        }
+        _sendPosted = true;
+        std::swap(_sendQueue, _sending); // _sending 은 비어 있었다(걸린 송신이 없으므로)
+        PostSend();
     }
 
     bool Session::PostRecv()
@@ -142,53 +160,60 @@ namespace Network
         return true;
     }
 
+    // IOCP 스레드. 완료가 쥐고 있던 참조를 일에 옮겨 Lane 에 넘긴다. Lane 이 이미 멈췄으면 일이 버려지며 참조도 놓인다
+    // (멈추는 순서를 어긴 경우. Session.h 규칙).
     void Session::OnRecv(IoOperation& operation, const uint32_t bytes, const uint32_t error)
     {
         auto& session = *static_cast<Session*>(operation.owner);
-        // 이 완료가 쥐고 있던 참조를 받는다. 다시 걸지 않으면 함수가 끝날 때 놓이고, 마지막 참조였으면 세션이 사라진다.
-        const auto self = std::move(session._recvSelf);
+        static_cast<void>(session._lane.Post([self = std::move(session._recvSelf), bytes, error]
+                                             { self->HandleRecv(bytes, error); }));
+    }
 
-        if (session._disconnecting.load(std::memory_order_acquire))
+    void Session::HandleRecv(const uint32_t bytes, const uint32_t error)
+    {
+        // 부른 일이 이 세션의 참조를 쥐고 있다. 다시 걸지 않으면 일이 끝날 때 놓이고, 마지막 참조였으면 세션이
+        // 사라진다.
+        if (_disconnecting.load(std::memory_order_acquire))
         {
-            session.Finish(DisconnectReason::Requested, 0); // 실제 이유는 Close 가 적어 두었다
+            Finish(DisconnectReason::Requested, 0); // 실제 이유는 Close 가 적어 두었다
             return;
         }
         if (error != 0)
         {
-            session.Finish(DisconnectReason::Error, error);
+            Finish(DisconnectReason::Error, error);
             return;
         }
         if (bytes == 0)
         {
-            session.Finish(DisconnectReason::Closed, 0); // 상대가 정상적으로 닫았다
+            Finish(DisconnectReason::Closed, 0); // 상대가 정상적으로 닫았다
             return;
         }
 
-        session._recv.Commit(bytes);
+        _recv.Commit(bytes);
         for (;;)
         {
-            const auto frame = session._framer.Next(session._recv.Readable());
+            const auto frame = _framer.Next(_recv.Readable());
             if (frame.status == FrameStatus::NeedMore)
             {
                 break;
             }
             if (frame.status != FrameStatus::Packet)
             {
-                session.Finish(DisconnectReason::BadPacket, 0);
+                Finish(DisconnectReason::BadPacket, 0);
                 return;
             }
-            session._events.OnPacket(session, frame.header, frame.body);
-            session._recv.Consume(frame.header.size);
-            if (session._disconnecting.load(std::memory_order_acquire))
+            _events.OnPacket(*this, frame.header, frame.body);
+            _recv.Consume(frame.header.size);
+            if (_disconnecting.load(std::memory_order_acquire))
             {
-                session.Finish(DisconnectReason::Requested, 0); // OnPacket 안에서 끊김: 남은 패킷은 버린다
+                Finish(DisconnectReason::Requested, 0); // OnPacket 안에서 끊김: 남은 패킷은 버린다
                 return;
             }
         }
-        session._recv.Compact();
-        if (!session.PostRecv())
+        _recv.Compact();
+        if (!PostRecv())
         {
-            session.Finish(DisconnectReason::Error, static_cast<uint32_t>(WSAGetLastError()));
+            Finish(DisconnectReason::Error, static_cast<uint32_t>(WSAGetLastError()));
         }
     }
 
@@ -225,7 +250,7 @@ namespace Network
         {
             if (const auto error = WSAGetLastError(); error != WSA_IO_PENDING)
             {
-                _sendSelf.reset(); // 부르는 쪽(Send 를 부른 곳, OnSend 의 self)이 아직 세션을 쥐고 있다
+                _sendSelf.reset(); // 부르는 쪽(Flush·HandleSend 를 부른 일)이 아직 세션을 쥐고 있다
                 Close(DisconnectReason::Error, static_cast<uint32_t>(error));
                 return;
             }
@@ -236,37 +261,39 @@ namespace Network
         }
     }
 
+    // IOCP 스레드. OnRecv 와 같다.
     void Session::OnSend(IoOperation& operation, const uint32_t bytes, const uint32_t error)
     {
         auto& session = *static_cast<Session*>(operation.owner);
-        const auto self = std::move(session._sendSelf);
+        static_cast<void>(session._lane.Post([self = std::move(session._sendSelf), bytes, error]
+                                             { self->HandleSend(bytes, error); }));
+    }
 
-        if (session._disconnecting.load(std::memory_order_acquire))
+    void Session::HandleSend(const uint32_t bytes, const uint32_t error)
+    {
+        if (_disconnecting.load(std::memory_order_acquire))
         {
             return; // 끊는 중: 남은 것은 버린다. OnDisconnected 는 수신 완료가 부른다
         }
         if (error != 0 || bytes == 0)
         {
-            session.Close(DisconnectReason::Error, error);
+            Close(DisconnectReason::Error, error);
             return;
         }
-        session._sendOffset += bytes;
-        if (session._sendOffset < session._sending.size())
+        _sendOffset += bytes;
+        if (_sendOffset < _sending.size())
         {
-            session.PostSend(); // 일부만 보냈다: 남은 것을 다시 건다
+            PostSend(); // 일부만 보냈다: 남은 것을 다시 건다
             return;
         }
+        _sending.clear();
+        _sendOffset = 0;
+        if (_sendQueue.empty())
         {
-            const std::scoped_lock lock{session._sendMutex};
-            session._sending.clear();
-            session._sendOffset = 0;
-            if (session._sendQueue.empty())
-            {
-                session._sendPosted = false;
-                return;
-            }
-            std::swap(session._sendQueue, session._sending); // 그사이 쌓인 것을 한 번에
+            _sendPosted = false;
+            return;
         }
-        session.PostSend();
+        std::swap(_sendQueue, _sending); // 그사이 쌓인 것을 한 번에
+        PostSend();
     }
 } // namespace Network

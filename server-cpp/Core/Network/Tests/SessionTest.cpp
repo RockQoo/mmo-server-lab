@@ -9,6 +9,8 @@
 #include <thread>
 #include <vector>
 
+#include "Messaging/LaneGroupKind.h"
+#include "Messaging/LaneGroupSet.h"
 #include "Network/IoEngine.h"
 #include "Network/Listener.h"
 #include "Network/PacketHeader.h"
@@ -67,6 +69,10 @@ namespace
 
         void OnPacket(Session& session, const PacketHeader header, const std::span<const std::byte> body) override
         {
+            if (network != nullptr && !InNetworkLane())
+            {
+                outsideLane.store(true, std::memory_order_relaxed);
+            }
             {
                 const std::scoped_lock lock{mutex};
                 packets.push_back({header.id, {body.begin(), body.end()}});
@@ -95,6 +101,21 @@ namespace
             disconnectCount.fetch_add(1, std::memory_order_release);
         }
 
+        // Network 그룹의 Lane 중 하나에서 도는가
+        bool InNetworkLane() const noexcept
+        {
+            for (auto i = std::size_t{}; i < network->Count(); ++i)
+            {
+                if (network->At(i).IsInLane())
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        Messaging::LaneGroup* network{}; // Server 가 채운다
+        std::atomic<bool> outsideLane{}; // OnPacket 이 Network Lane 밖에서 불린 적이 있다
         std::mutex mutex;
         std::vector<Received> packets;
         std::vector<DisconnectReason> reasons;
@@ -114,7 +135,8 @@ namespace
             auto opened = Listener::Open(engine, "127.0.0.1", 0,
                                          [this, maxPacketSize, maxSendQueueBytes](Socket socket)
                                          {
-                                             auto session = Session::Start(engine, std::move(socket), events,
+                                             auto& lane = network.LaneFor(nextKey.fetch_add(1));
+                                             auto session = Session::Start(engine, std::move(socket), events, lane,
                                                                            maxPacketSize, maxSendQueueBytes);
                                              EXPECT_TRUE(session.has_value()) << (session ? "" : session.error());
                                              if (session)
@@ -160,8 +182,11 @@ namespace
             return sessions.size();
         }
 
-        TestEvents events;                         // 엔진보다 오래(엔진이 멈출 때까지 이벤트가 불릴 수 있다)
-        IoEngine engine = IoEngine("TestIocp", 4); // 중괄호면 C4868
+        TestEvents events;              // 엔진보다 오래(엔진이 멈출 때까지 이벤트가 불릴 수 있다)
+        Messaging::LaneGroupSet groups; // 엔진보다 오래(멈추는 순서: IoEngine → Lane)
+        Messaging::LaneGroup& network = groups.Add(Messaging::LaneGroupKind::Network, 2);
+        IoEngine engine = IoEngine("TestIocp", 2); // 중괄호면 C4868
+        std::atomic<uint64_t> nextKey{};
         std::mutex mutex;
         std::vector<std::weak_ptr<Session>> sessions;
         std::unique_ptr<Listener> listener;
@@ -382,6 +407,31 @@ TEST(Session, ManyClientsConcurrently)
     EXPECT_EQ(server.events.packetCount.load(), Clients * PerClient);
     ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == Clients; }));
     EXPECT_TRUE(WaitUntil([&] { return server.AllSessionsGone(); }));
+}
+
+// OnPacket 은 세션의 Network Lane 에서 돈다(IOCP 스레드가 아니다). 여러 세션이 두 Lane 에 나뉜다.
+TEST(Session, OnPacketRunsInNetworkLane)
+{
+    Server server;
+    server.events.network = &server.network;
+    server.events.echo = true;
+    constexpr auto Clients = std::size_t{4};
+    auto clients = std::vector<Socket>{};
+    for (auto c = std::size_t{}; c < Clients; ++c)
+    {
+        clients.push_back(Connect(server.listener->Port()));
+    }
+    const auto packet = Packet(0x0101, Body({1, 2, 3}));
+    for (const auto& client : clients)
+    {
+        Send(client, packet);
+    }
+    for (const auto& client : clients)
+    {
+        EXPECT_EQ(RecvExactly(client, packet.size()), packet);
+    }
+    EXPECT_EQ(server.events.packetCount.load(), Clients);
+    EXPECT_FALSE(server.events.outsideLane.load());
 }
 
 // OnPacket 안에서 Send(에코): 보낸 바이트가 순서대로 그대로 돌아온다.
