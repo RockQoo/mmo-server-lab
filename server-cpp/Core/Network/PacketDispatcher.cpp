@@ -25,9 +25,26 @@ namespace Network
             return false;
         }
         const auto& entry = found->second;
+        // 처리되지 않고 쌓인 양을 복사하기 전에 센다(머리 크기로: 본문이 0 이어도 센다). 넘으면 세션이 RecvOverflow 로
+        // 끊긴다. 처리 함수가 끝나면 돌려준다.
+        const std::size_t bytes = header.size;
+        if (!session.ReserveRecv(bytes))
+        {
+            return false;
+        }
         // body 는 수신 버퍼를 가리키므로(OnPacket 안에서만 유효) 복사해 넘긴다.
-        return entry.group->LaneFor(session.Id())
-            .Post([self = session.shared_from_this(), header, handler = entry.handler,
-                   copy = std::vector<std::byte>(body.begin(), body.end())] { (*handler)(*self, header, copy); });
+        if (!entry.group->LaneFor(session.Id())
+                 .Post(
+                     [self = session.shared_from_this(), header, handler = entry.handler,
+                      copy = std::vector<std::byte>(body.begin(), body.end()), bytes]
+                     {
+                         (*handler)(*self, header, copy);
+                         self->ReleaseRecv(bytes);
+                     }))
+        {
+            session.ReleaseRecv(bytes);
+            return false;
+        }
+        return true;
     }
 } // namespace Network

@@ -13,6 +13,7 @@ public enum DisconnectReason
     BadPacket,    // 패킷 크기가 이상하다(너무 작거나 상한보다 큼)
     Error,        // 소켓 오류(socketError 에 SocketError)
     SendOverflow, // 보낼 줄이 상한을 넘었다(상대가 받지 않는다)
+    RecvOverflow, // 넘겼지만 처리되지 않은 받은 패킷이 상한을 넘었다(처리보다 빨리 보낸다)
 }
 
 // 서버가 구현한다. 모든 세션이 같은 객체를 쓴다. C++ SessionEvents 와 같은 역할(C# 관례대로 I 접두사).
@@ -43,6 +44,7 @@ public interface ISessionEvents
 public sealed class Session
 {
     public const int DefaultMaxSendQueueBytes = 256 * 1024; // 패킷 최대(64KB)의 4배
+    public const int DefaultMaxPendingRecvBytes = 256 * 1024; // PacketDispatcher 가 넘겼지만 처리되지 않은 받은 패킷 상한
 
     private static long s_nextId; // Id 를 매긴다
 
@@ -56,27 +58,32 @@ public sealed class Session
                                                           useSynchronizationContext: false));
     private readonly Lock _sendLock = new(); // _sendPipe.Writer 는 한 번에 하나만 쓴다
     private readonly int _maxSendQueueBytes;
+    private readonly int _maxPendingRecvBytes;
+    private long _pendingRecvBytes; // PacketDispatcher 가 넘겼지만 아직 처리되지 않은 바이트(Codex 리뷰)
     private long _queuedBytes; // Send 가 넣고 송신 루프가 아직 보내지 못한 바이트
     private int _disconnecting;
     private long _closeCause; // 처음 끊은 쪽: 아래 32비트 = 이유(None = 없음), 위 32비트 = SocketError
 
-    private Session(Socket socket, ISessionEvents events, int maxPacketSize, int maxSendQueueBytes)
+    private Session(Socket socket, ISessionEvents events, int maxPacketSize, int maxSendQueueBytes, int maxPendingRecvBytes)
     {
         _events = events;
         _framer = new PacketFramer(maxPacketSize);
         _socket = socket;
         _reader = PipeReader.Create(new NetworkStream(socket, ownsSocket: true));
         _maxSendQueueBytes = maxSendQueueBytes;
+        _maxPendingRecvBytes = maxPendingRecvBytes;
     }
 
     // maxPacketSize: 이 연결의 최대 패킷(머리 포함). 클라이언트 연결은 작게 둘 수 있다.
     // maxSendQueueBytes: 보내지 못하고 쌓인 바이트 상한. 넘으면 SendOverflow 로 끊는다.
+    // maxPendingRecvBytes: PacketDispatcher 가 그룹에 넘겼지만 아직 처리되지 않은 받은 패킷의 바이트 상한. 넘으면 RecvOverflow 로 끊는다.
     public static Session Start(Socket socket, ISessionEvents events, int maxPacketSize = PacketHeader.MaxPacketSize,
-                                int maxSendQueueBytes = DefaultMaxSendQueueBytes)
+                                int maxSendQueueBytes = DefaultMaxSendQueueBytes,
+                                int maxPendingRecvBytes = DefaultMaxPendingRecvBytes)
     {
         ArgumentNullException.ThrowIfNull(socket);
         ArgumentNullException.ThrowIfNull(events);
-        var session = new Session(socket, events, maxPacketSize, maxSendQueueBytes);
+        var session = new Session(socket, events, maxPacketSize, maxSendQueueBytes, maxPendingRecvBytes);
         _ = session.ReceiveLoop(); // 루프 Task 가 세션을 붙잡는다. 예외는 루프 안에서 모두 처리한다
         _ = session.SendLoop();
         return session;
@@ -121,6 +128,21 @@ public sealed class Session
     }
 
     // 끊긴 이유를 처음 한 번만 적고(먼저 끊은 쪽이 이긴다) 기다리던 수신·송신을 깨운다.
+    // PacketDispatcher 만 쓴다. 넘기기 전에 bytes 를 더하고, 상한을 넘으면 RecvOverflow 로 끊고 false. 처리가 끝나면(또는 넘기지
+    // 못하면) ReleaseRecv. 어느 스레드에서든.
+    internal bool TryReserveRecv(int bytes)
+    {
+        if (Interlocked.Add(ref _pendingRecvBytes, bytes) > _maxPendingRecvBytes)
+        {
+            Interlocked.Add(ref _pendingRecvBytes, -bytes);
+            Close(DisconnectReason.RecvOverflow, SocketError.Success);
+            return false;
+        }
+        return true;
+    }
+
+    internal void ReleaseRecv(int bytes) => Interlocked.Add(ref _pendingRecvBytes, -bytes);
+
     private void Close(DisconnectReason reason, SocketError socketError)
     {
         Debug.Assert(reason != DisconnectReason.None, "close needs a reason");

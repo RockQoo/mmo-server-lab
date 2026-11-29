@@ -28,9 +28,11 @@ namespace Network
     } // namespace
 
     Session::Session(PrivateTag, Socket socket, SessionEvents& events, Messaging::Lane& lane,
-                     const std::size_t maxPacketSize, const std::size_t maxSendQueueBytes)
+                     const std::size_t maxPacketSize, const std::size_t maxSendQueueBytes,
+                     const std::size_t maxPendingRecvBytes)
         : _id{g_nextSessionId.fetch_add(1, std::memory_order_relaxed)}, _socket{std::move(socket)}, _events{events},
-          _lane{lane}, _framer{maxPacketSize}, _recv{maxPacketSize}, _maxSendQueueBytes{maxSendQueueBytes}
+          _lane{lane}, _framer{maxPacketSize}, _recv{maxPacketSize}, _maxPendingRecvBytes{maxPendingRecvBytes},
+          _maxSendQueueBytes{maxSendQueueBytes}
     {
         // 초기화 목록에서 this 를 넘기면 C4355
         _recvOperation = IoOperation(&OnRecv, this);
@@ -42,7 +44,8 @@ namespace Network
     std::expected<std::shared_ptr<Session>, std::string> Session::Start(IoEngine& engine, Socket socket,
                                                                         SessionEvents& events, Messaging::Lane& lane,
                                                                         const std::size_t maxPacketSize,
-                                                                        const std::size_t maxSendQueueBytes)
+                                                                        const std::size_t maxSendQueueBytes,
+                                                                        const std::size_t maxPendingRecvBytes)
     {
         if (!socket.IsValid())
         {
@@ -53,8 +56,8 @@ namespace Network
         {
             return std::unexpected(std::format("CreateIoCompletionPort(session) failed ({})", GetLastError()));
         }
-        auto session =
-            std::make_shared<Session>(PrivateTag{}, std::move(socket), events, lane, maxPacketSize, maxSendQueueBytes);
+        auto session = std::make_shared<Session>(PrivateTag{}, std::move(socket), events, lane, maxPacketSize,
+                                                 maxSendQueueBytes, maxPendingRecvBytes);
         // 첫 수신은 부른 스레드에서 건다. 그 완료부터는 Lane 에서 처리하므로 수신 버퍼를 두 스레드가 동시에 만지지
         // 않는다.
         if (!session->PostRecv())
@@ -62,6 +65,22 @@ namespace Network
             return std::unexpected(std::format("first WSARecv failed (WSA {})", WSAGetLastError()));
         }
         return session;
+    }
+
+    bool Session::ReserveRecv(const std::size_t bytes) noexcept
+    {
+        if (_pendingRecvBytes.fetch_add(bytes, std::memory_order_relaxed) + bytes > _maxPendingRecvBytes)
+        {
+            _pendingRecvBytes.fetch_sub(bytes, std::memory_order_relaxed);
+            Close(DisconnectReason::RecvOverflow, 0);
+            return false;
+        }
+        return true;
+    }
+
+    void Session::ReleaseRecv(const std::size_t bytes) noexcept
+    {
+        _pendingRecvBytes.fetch_sub(bytes, std::memory_order_relaxed);
     }
 
     void Session::Disconnect() noexcept

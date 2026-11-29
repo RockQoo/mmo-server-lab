@@ -59,10 +59,16 @@ namespace Network
         BadPacket,    // 패킷 크기가 이상하다(너무 작거나 상한보다 큼)
         Error,        // 소켓 오류(osError 에 OS 오류 번호)
         SendOverflow, // 보낼 줄이 상한을 넘었다(상대가 받지 않는다)
+        RecvOverflow, // 넘겼지만 처리되지 않은 받은 패킷이 상한을 넘었다(처리보다 빨리 보낸다)
     };
 
     // 보낼 줄 상한 기본값. 패킷 최대(64KB)의 4배.
     inline constexpr std::size_t DefaultMaxSendQueueBytes{std::size_t{256} * 1024};
+
+    // 넘겼지만 처리되지 않은 받은 패킷 상한 기본값(PacketDispatcher 가 센다). 보낼 줄과 같다.
+    inline constexpr std::size_t DefaultMaxPendingRecvBytes{std::size_t{256} * 1024};
+
+    class PacketDispatcher;
 
     // 서버가 구현한다. 모든 세션이 같은 객체를 쓴다(세션마다 함수 객체를 할당하지 않는다).
     class SessionEvents
@@ -92,13 +98,16 @@ namespace Network
         // maxPacketSize: 이 연결의 최대 패킷(머리 포함). 수신 버퍼도 이 크기다(클라이언트 연결은 작게 둘 수 있다).
         // maxSendQueueBytes: 보내지 못하고 쌓인 바이트 상한. 넘으면 SendOverflow 로 끊는다.
         // lane: 이 세션의 Network Lane. 세션보다 오래 살아야 한다.
+        // maxPendingRecvBytes: PacketDispatcher 가 그룹에 넘겼지만 아직 처리되지 않은 받은 패킷의 바이트 상한. 넘으면
+        // RecvOverflow 로 끊는다.
         static std::expected<std::shared_ptr<Session>, std::string> Start(
             IoEngine& engine, Socket socket, SessionEvents& events, Messaging::Lane& lane,
-            std::size_t maxPacketSize = MaxPacketSize, std::size_t maxSendQueueBytes = DefaultMaxSendQueueBytes);
+            std::size_t maxPacketSize = MaxPacketSize, std::size_t maxSendQueueBytes = DefaultMaxSendQueueBytes,
+            std::size_t maxPendingRecvBytes = DefaultMaxPendingRecvBytes);
 
         // make_shared 를 쓰려고 public 이지만 PrivateTag 때문에 밖에서는 만들 수 없다(Start 를 쓴다).
         Session(PrivateTag, Socket socket, SessionEvents& events, Messaging::Lane& lane, std::size_t maxPacketSize,
-                std::size_t maxSendQueueBytes);
+                std::size_t maxSendQueueBytes, std::size_t maxPendingRecvBytes);
         ~Session();
 
         Session(const Session&) = delete;
@@ -128,6 +137,13 @@ namespace Network
         }
 
     private:
+        friend class PacketDispatcher; // 아래 받은 패킷 상한 두 함수만 쓴다
+
+        // 넘기기 전에 bytes 를 더한다. 상한을 넘으면 RecvOverflow 로 끊고 false. 처리가 끝나면(또는 넘기지 못하면)
+        // ReleaseRecv. 어느 스레드에서든.
+        bool ReserveRecv(std::size_t bytes) noexcept;
+        void ReleaseRecv(std::size_t bytes) noexcept;
+
         // 끊긴 이유를 처음 한 번만 적고(먼저 끊은 쪽이 이긴다) 걸린 I/O 를 모두 취소한다.
         void Close(DisconnectReason reason, uint32_t osError) noexcept;
         void CancelAll() noexcept;
@@ -169,6 +185,9 @@ namespace Network
         // Lane 에 넘겼지만 아직 쌓지 않은 Send 수(Codex 리뷰 R2). 0 이 아니면 Lane 안의 Send 도 Lane 에 넘겨 순서를
         // 지킨다.
         std::atomic<uint32_t> _sendsInFlight{};
+        std::size_t _maxPendingRecvBytes;
+        std::atomic<std::size_t>
+            _pendingRecvBytes{}; // PacketDispatcher 가 넘겼지만 아직 처리되지 않은 바이트(Codex 리뷰)
         std::size_t _maxSendQueueBytes;
         IoOperation _sendOperation;
         std::shared_ptr<Session> _sendSelf; // 걸어 둔 송신이 쥐는 참조. 송신 완료에서 놓는다

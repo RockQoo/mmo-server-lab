@@ -18,9 +18,11 @@ public class PacketDispatcherTest
     {
         private int _unknown;
         private int _disconnects;
+        private int _lastReason;
 
         public int Unknown => Volatile.Read(ref _unknown);
         public int Disconnects => Volatile.Read(ref _disconnects);
+        public DisconnectReason LastReason => (DisconnectReason)Volatile.Read(ref _lastReason);
 
         public void OnPacket(Session session, PacketHeader header, ReadOnlySequence<byte> body)
         {
@@ -31,8 +33,11 @@ public class PacketDispatcherTest
             }
         }
 
-        public void OnDisconnected(Session session, DisconnectReason reason, SocketError socketError) =>
+        public void OnDisconnected(Session session, DisconnectReason reason, SocketError socketError)
+        {
+            Volatile.Write(ref _lastReason, (int)reason);
             Interlocked.Increment(ref _disconnects);
+        }
     }
 
     // Basic 그룹(Lane 3) + Listener. 처리 함수는 시험마다 Register 한 뒤 Open 한다.
@@ -51,8 +56,10 @@ public class PacketDispatcherTest
         public LaneGroupSet Groups { get; } = new();
         public LaneGroup Basic { get; }
         public int Port => _listener!.Port;
+        public int MaxPendingRecvBytes { get; set; } = Session.DefaultMaxPendingRecvBytes; // Open 전에 바꿀 수 있다
 
-        public void Open() => _listener = Listener.Open("127.0.0.1", 0, socket => Session.Start(socket, Events));
+        public void Open() => _listener = Listener.Open("127.0.0.1", 0, socket =>
+            Session.Start(socket, Events, PacketHeader.MaxPacketSize, Session.DefaultMaxSendQueueBytes, MaxPendingRecvBytes));
 
         // Basic 그룹의 Lane 중 하나에서 도는가
         public bool InBasicLane()
@@ -229,5 +236,32 @@ public class PacketDispatcherTest
         Assert.True(await ServerClosed(client));
         Assert.Equal(1, server.Events.Unknown);
         Assert.True(await WaitUntil(() => server.Events.Disconnects == 1));
+    }
+
+    // 처리 함수가 멈춰 넘긴 패킷이 쌓이면, 쌓인 양이 상한(1KB)을 넘을 때 RecvOverflow 로 끊긴다(Codex 리뷰).
+    [Fact]
+    public async Task PendingOverLimitDisconnects()
+    {
+        await using var server = new Server { MaxPendingRecvBytes = 1024 };
+        using var release = new ManualResetEventSlim();
+        server.Dispatcher.Register(RecordId, server.Basic, (_, _, _) => release.Wait());
+        server.Open();
+        using var client = await Connect(server.Port);
+        var packet = Packet(RecordId, new byte[100]); // 104바이트 x 50 = 5200 > 1024
+        try
+        {
+            for (var i = 0; i < 50; i++)
+            {
+                await client.SendAsync(packet, TestContext.Current.CancellationToken);
+            }
+        }
+        catch (SocketException)
+        {
+            // 서버가 끊은 뒤의 보내기는 실패한다
+        }
+        Assert.True(await WaitUntil(() => server.Events.Disconnects == 1));
+        release.Set(); // 멈춘 처리 함수를 풀어 준다(그룹이 멈출 때 기다리지 않게)
+        Assert.Equal(DisconnectReason.RecvOverflow, server.Events.LastReason);
+        Assert.True(await ServerClosed(client));
     }
 }

@@ -26,6 +26,10 @@
 //     안에서만 유효하다.
 //   - 그룹은 Dispatcher 와 세션보다 오래 살아야 한다.
 //
+// 받은 패킷 상한(Codex 리뷰): 넘겼지만 처리되지 않은 바이트를 세션마다 세고, 상한을 넘으면 RecvOverflow 로 끊는다.
+// 사람이 조작하는 클라이언트는 처리 속도보다 빨리 보낼 일이 없다. 몰려도 끊으면 안 되는 연결(서버끼리)은 받기를 잠시
+// 멈추는 방식을 그때 더한다.
+//
 // 나중에 할 것: 본문을 구조체로 바꿔 넘기기(Protocol 이 생기면 Register<패킷 타입>), 받기 한 번의 패킷을 Lane 마다
 // 묶어 넘기기(결정 004), 본문 복사를 BufferPool 로(할당 비용이 보이면).
 namespace Network
@@ -45,8 +49,8 @@ namespace Network
         // id 패킷을 group 의 Lane 에서 handler 로 처리하게 적는다. 같은 id 두 번, 빈 handler 는 ASSERT.
         void Register(uint16_t id, Messaging::LaneGroup& group, Handler handler);
 
-        // 표에서 찾아 그룹의 Lane 에 넘긴다. 모르는 번호면 넘기지 않고 false(부르는 쪽이 끊는다). Lane 이 멈췄어도
-        // false.
+        // 표에서 찾아 그룹의 Lane 에 넘긴다. 넘기지 않았으면 false(부르는 쪽이 끊는다): 모르는 번호, Lane 이 멈춤,
+        // 넘겼지만 처리되지 않은 양이 세션의 상한(maxPendingRecvBytes)을 넘음(이때는 이미 RecvOverflow 로 끊겼다).
         [[nodiscard]] bool Dispatch(Session& session, PacketHeader header, std::span<const std::byte> body) const;
 
         [[nodiscard]] bool Contains(const uint16_t id) const

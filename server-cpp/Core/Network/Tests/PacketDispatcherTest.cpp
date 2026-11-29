@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -54,14 +55,16 @@ namespace
             }
         }
 
-        void OnDisconnected(Session& /*session*/, const DisconnectReason /*reason*/, uint32_t /*osError*/) override
+        void OnDisconnected(Session& /*session*/, const DisconnectReason reason, uint32_t /*osError*/) override
         {
+            lastReason.store(reason);
             disconnects.fetch_add(1, std::memory_order_relaxed);
         }
 
         const PacketDispatcher& dispatcher;
         std::atomic<uint32_t> unknown{};
         std::atomic<uint32_t> disconnects{};
+        std::atomic<DisconnectReason> lastReason{DisconnectReason::None};
     };
 
     // 엔진 + Network 그룹(2) + Basic 그룹(3) + Listener. 처리 함수는 시험마다 Register 한 뒤 Open 한다.
@@ -82,13 +85,15 @@ namespace
 
         void Open()
         {
-            auto opened = Listener::Open(engine, "127.0.0.1", 0,
-                                         [this](Socket socket)
-                                         {
-                                             auto session = Session::Start(engine, std::move(socket), events,
-                                                                           network.LaneFor(nextKey.fetch_add(1)));
-                                             EXPECT_TRUE(session.has_value()) << (session ? "" : session.error());
-                                         });
+            auto opened =
+                Listener::Open(engine, "127.0.0.1", 0,
+                               [this](Socket socket)
+                               {
+                                   auto session = Session::Start(
+                                       engine, std::move(socket), events, network.LaneFor(nextKey.fetch_add(1)),
+                                       Network::MaxPacketSize, Network::DefaultMaxSendQueueBytes, maxPendingRecvBytes);
+                                   EXPECT_TRUE(session.has_value()) << (session ? "" : session.error());
+                               });
             ASSERT_TRUE(opened.has_value()) << (opened ? "" : opened.error());
             listener = std::move(*opened);
         }
@@ -113,6 +118,7 @@ namespace
         Messaging::LaneGroup& basic = groups.Add(LaneGroupKind::Basic, 3);
         IoEngine engine = IoEngine("TestIocp", 2); // 중괄호면 C4868
         std::atomic<uint64_t> nextKey{};
+        std::size_t maxPendingRecvBytes{Network::DefaultMaxPendingRecvBytes}; // Open 전에 바꿀 수 있다
         std::unique_ptr<Listener> listener;
     };
 } // namespace
@@ -216,4 +222,31 @@ TEST(PacketDispatcher, UnknownIdIsRejected)
     EXPECT_TRUE(ServerClosed(client));
     EXPECT_EQ(server.events.unknown.load(), 1u);
     EXPECT_TRUE(WaitUntil([&] { return server.events.disconnects.load() == 1; }));
+}
+
+// 처리 함수가 멈춰 넘긴 패킷이 쌓이면, 쌓인 양이 상한(1KB)을 넘을 때 RecvOverflow 로 끊긴다(Codex 리뷰).
+TEST(PacketDispatcher, PendingOverLimitDisconnects)
+{
+    Server server;
+    server.maxPendingRecvBytes = 1024;
+    std::promise<void> release;
+    const auto released = release.get_future().share();
+    server.dispatcher.Register(RecordId, server.basic,
+                               [released](Session&, PacketHeader, std::span<const std::byte>) { released.wait(); });
+    server.Open();
+    const auto client = Connect(server.listener->Port());
+    const auto packet = Packet(RecordId, std::vector<std::byte>(100)); // 104바이트 x 50 = 5200 > 1024
+    for (auto i = int32_t{0}; i < 50; ++i)
+    {
+        // 서버가 끊은 뒤에는 보내기가 실패한다. 그때 멈춘다(Send 도우미는 실패를 시험 실패로 본다).
+        if (send(static_cast<SOCKET>(client.Native()), reinterpret_cast<const char*>(packet.data()),
+                 static_cast<int32_t>(packet.size()), 0) == SOCKET_ERROR)
+        {
+            break;
+        }
+    }
+    EXPECT_TRUE(WaitUntil([&] { return server.events.disconnects.load() == 1; }));
+    release.set_value(); // 멈춘 처리 함수를 풀어 준다(그룹이 멈출 때 기다리지 않게)
+    EXPECT_EQ(server.events.lastReason.load(), DisconnectReason::RecvOverflow);
+    EXPECT_TRUE(ServerClosed(client));
 }

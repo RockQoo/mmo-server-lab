@@ -14,6 +14,9 @@ public delegate void PacketHandler(Session session, PacketHeader header, ReadOnl
 //     // ISessionEvents.OnPacket 안에서:
 //     if (!dispatcher.TryDispatch(session, header, body)) { session.Disconnect(); }   // 모르는 번호
 //
+// 받은 패킷 상한(Codex 리뷰): 넘겼지만 처리되지 않은 바이트를 세션마다 세고, 상한을 넘으면 RecvOverflow 로 끊는다. 사람이 조작하는
+// 클라이언트는 처리 속도보다 빨리 보낼 일이 없다. 몰려도 끊으면 안 되는 연결(서버끼리)은 받기를 잠시 멈추는 방식을 그때 더한다.
+//
 // 규칙: Register 는 시작할 때 한 스레드에서만(TryDispatch 가 돌기 전에). 그 뒤 TryDispatch 는 여러 세션에서 동시에 불러도 된다
 // (읽기만 한다. Dictionary 는 쓰기가 없으면 동시 읽기가 안전하다).
 //
@@ -34,7 +37,8 @@ public sealed class PacketDispatcher
         }
     }
 
-    // 표에서 찾아 그룹의 Lane 에 넘긴다. 모르는 번호면 넘기지 않고 false(부르는 쪽이 끊는다). Lane 이 멈췄어도 false.
+    // 표에서 찾아 그룹의 Lane 에 넘긴다. 넘기지 않았으면 false(부르는 쪽이 끊는다): 모르는 번호, Lane 이 멈춤, 넘겼지만 처리되지
+    // 않은 양이 세션의 상한(maxPendingRecvBytes)을 넘음(이때는 이미 RecvOverflow 로 끊겼다).
     public bool TryDispatch(Session session, PacketHeader header, ReadOnlySequence<byte> body)
     {
         ArgumentNullException.ThrowIfNull(session);
@@ -42,9 +46,24 @@ public sealed class PacketDispatcher
         {
             return false;
         }
+        // 처리되지 않고 쌓인 양을 복사하기 전에 센다(머리 크기로: 본문이 0 이어도 센다). 처리 함수가 끝나면 돌려준다.
+        int bytes = header.Size;
+        if (!session.TryReserveRecv(bytes))
+        {
+            return false;
+        }
         var copy = body.ToArray(); // body 는 PipeReader 버퍼를 가리키므로(OnPacket 안에서만 유효) 복사해 넘긴다
         var handler = entry.Handler;
-        return entry.Group.LaneFor(session.Id).TryPost(() => handler(session, header, copy));
+        if (!entry.Group.LaneFor(session.Id).TryPost(() =>
+            {
+                handler(session, header, copy);
+                session.ReleaseRecv(bytes);
+            }))
+        {
+            session.ReleaseRecv(bytes);
+            return false;
+        }
+        return true;
     }
 
     public bool Contains(ushort id) => _entries.ContainsKey(id);
