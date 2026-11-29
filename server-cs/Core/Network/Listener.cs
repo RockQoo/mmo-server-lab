@@ -17,6 +17,9 @@ namespace Network;
 // onAccept 는 여러 스레드에서 동시에 불릴 수 있다. 예외를 던지면 프로세스를 끝낸다(Lane 과 같은 규칙, Environment.FailFast).
 public sealed class Listener : IAsyncDisposable
 {
+    // 소켓 고갈처럼 계속되는 받기 오류 뒤 쉬는 시간(바로 다시 하면 루프가 실패만 반복하며 CPU 를 태운다)
+    private static readonly TimeSpan s_retryDelay = TimeSpan.FromMilliseconds(100);
+
     private readonly Socket _socket;
     private readonly Action<Socket> _onAccept;
     private readonly CancellationTokenSource _closing = new();
@@ -83,12 +86,51 @@ public sealed class Listener : IAsyncDisposable
             {
                 return; // 닫는 중
             }
+            catch (SocketException ex) when (ex.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted)
+            {
+                continue; // 접속 도중 상대가 끊음: 이 루프는 바로 다음 접속을 받는다(C++ 은 같은 칸에 다시 건다)
+            }
             catch (SocketException)
             {
-                continue; // 접속 도중 상대가 끊음 등: 이 루프는 계속 받는다(C++ 은 같은 칸에 다시 건다)
+                // 그 밖(소켓 고갈 등)은 곧바로 또 실패하기 쉬워 잠깐 쉬고 다시 받는다
+                if (!await WaitBeforeRetry().ConfigureAwait(false))
+                {
+                    return; // 쉬는 사이 닫힘
+                }
+                continue;
             }
+            if (TrySetNoDelay(accepted))
+            {
+                Handle(accepted);
+            }
+        }
+    }
+
+    private async Task<bool> WaitBeforeRetry()
+    {
+        try
+        {
+            await Task.Delay(s_retryDelay, _closing.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    // 설정이 실패하면(그새 상대가 끊어 소켓이 깨짐) 그 소켓만 닫고 루프는 계속 받는다
+    private static bool TrySetNoDelay(Socket accepted)
+    {
+        try
+        {
             accepted.NoDelay = true;
-            Handle(accepted);
+            return true;
+        }
+        catch (SocketException)
+        {
+            accepted.Dispose();
+            return false;
         }
     }
 

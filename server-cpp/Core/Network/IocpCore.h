@@ -71,10 +71,11 @@ namespace Network
         // handler 안(IOCP 스레드)에서 부르면 안 된다(자기 스레드를 기다리게 된다). 완료 포트는 소멸자에서 닫는다.
         void Stop();
 
-        // Stop 을 불렀는가(Listener·Session 이 닫을 때 완료를 기다릴지 정한다)
+        // Stop 이 끝났는가(스레드가 모두 끝나 더는 완료를 처리하지 않는다). Stop 을 부른 순간이 아니라 join 뒤에 true:
+        // 멈추는 중에는 스레드가 아직 handler 를 부를 수 있다. Listener·Session 이 닫을 때 완료를 더 기다릴지 정한다.
         [[nodiscard]] bool IsStopped() const noexcept
         {
-            return _stopped.load(std::memory_order_acquire);
+            return _finished.load(std::memory_order_acquire);
         }
 
         [[nodiscard]] std::size_t ThreadCount() const noexcept
@@ -97,6 +98,7 @@ namespace Network
         std::uintptr_t _port{};
         std::vector<std::jthread> _threads;
         std::mutex _stopMutex;             // Stop 끼리만(Post 는 잡지 않는다: handler 가 Post 해도 Stop 과 엉키지 않게)
-        std::atomic<bool> _stopped{false}; // Post 가 읽는다
+        std::atomic<bool> _stopped{false}; // Stop 을 불렀다. Post 가 읽는다
+        std::atomic<bool> _finished{false}; // 스레드를 모두 join 했다. IsStopped 가 읽는다
     };
 } // namespace Network

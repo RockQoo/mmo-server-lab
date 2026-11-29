@@ -54,6 +54,7 @@ namespace Network
             _stopped.store(true, std::memory_order_release);
             QuitThreads();
             CloseHandle(port);
+            WSACleanup(); // 위 WSAStartup 짝
             throw;
         }
     }
@@ -98,6 +99,7 @@ namespace Network
         {
             thread.join();
         }
+        _finished.store(true, std::memory_order_release);
     }
 
     void IocpCore::Run(const std::size_t index)

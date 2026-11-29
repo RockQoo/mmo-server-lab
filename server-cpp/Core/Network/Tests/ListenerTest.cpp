@@ -143,6 +143,16 @@ TEST(Listener, FailsOnPortInUseAndBadAddress)
     EXPECT_NE(bad.error().find("invalid IPv4"), std::string::npos) << bad.error();
 }
 
+// 걸어 둔 받기가 0개면 열려도 영영 접속을 못 받으므로 여는 데서 거절한다(C# 은 ArgumentOutOfRangeException)
+TEST(Listener, FailsOnZeroPendingAccepts)
+{
+    IoEngine engine("TestIocp", 1);
+    Accepted accepted;
+    const auto listener = Listener::Open(engine, "127.0.0.1", 0, accepted.Handler(), 0);
+    ASSERT_FALSE(listener.has_value());
+    EXPECT_NE(listener.error().find("pendingAccepts"), std::string::npos) << listener.error();
+}
+
 // 걸어 둔 받기가 있는 채로 닫아도 멈추지 않고(취소된 완료를 다 받은 뒤 돌아온다), 포트가 풀린다. 엔진보다 먼저 닫는
 // 순서. (닫힌 포트에 connect 해 보는 확인은 Windows 가 거절당해도 약 2초 다시 시도해서 쓰지 않는다)
 TEST(Listener, CloseWaitsForCancelledAcceptsThenStops)

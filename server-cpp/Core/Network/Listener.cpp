@@ -1,6 +1,7 @@
 #include "Network/Listener.h"
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <format>
 
@@ -60,6 +61,11 @@ namespace Network
                                                                          const uint16_t port, AcceptHandler onAccept,
                                                                          const uint32_t pendingAccepts)
     {
+        if (pendingAccepts == 0)
+        {
+            // 걸어 둔 받기가 없으면 열려도 영영 접속을 못 받는다
+            return std::unexpected(std::string{"pendingAccepts must be at least 1"});
+        }
         // 생성자가 private 이라 make_unique 를 쓸 수 없다
         auto listener = std::unique_ptr<Listener>(new Listener(engine, std::move(onAccept)));
 
@@ -109,16 +115,17 @@ namespace Network
             return std::unexpected(Failed("WSAIoctl(AcceptEx)"));
         }
 
+        // 칸을 먼저 _contexts 에 넣고 받기를 건다. 건 뒤에 넣다가 실패(bad_alloc)하면 OS 가 쥔 칸이 풀린다.
+        listener->_contexts.reserve(pendingAccepts);
         for (auto i = uint32_t{}; i < pendingAccepts; ++i)
         {
-            auto context = std::make_unique<AcceptContext>();
-            context->operation = IoOperation(&OnAccepted, context.get());
-            context->listener = listener.get();
-            if (!listener->PostAccept(*context))
+            auto& context = *listener->_contexts.emplace_back(std::make_unique<AcceptContext>());
+            context.operation = IoOperation(&OnAccepted, &context);
+            context.listener = listener.get();
+            if (const auto error = listener->PostAccept(context); error != 0)
             {
-                return std::unexpected(Failed("AcceptEx"));
+                return std::unexpected(std::format("AcceptEx failed (WSA {})", error));
             }
-            listener->_contexts.push_back(std::move(context));
         }
         return listener;
     }
@@ -128,31 +135,43 @@ namespace Network
         Close();
     }
 
-    bool Listener::PostAccept(AcceptContext& context)
+    int32_t Listener::PostAccept(AcceptContext& context)
     {
         context.socket = Socket{NewSocket()};
         if (!context.socket.IsValid())
         {
-            return false;
+            return WSAGetLastError();
         }
         context.operation.ResetOverlapped();
+        // 닫는 중인지 보고 AcceptEx 를 걸기까지를 Close 의 소켓 닫기와 같은 잠금으로 막는다. 따로 하면 확인 뒤
+        // Close 가 소켓을 닫고, 닫힌(다른 소켓이 다시 쓸 수 있는) 값에 AcceptEx 를 건다. AcceptEx 는 기다리지
+        // 않는다.
+        const std::scoped_lock lock{_pendingMutex};
+        if (_closing.load(std::memory_order_relaxed))
         {
-            const std::scoped_lock lock{_pendingMutex};
-            ++_pending;
+            context.socket.Close();
+            return WSAECANCELLED;
         }
+        ++_pending;
         const auto acceptEx = reinterpret_cast<LPFN_ACCEPTEX>(_acceptEx);
         DWORD received{};
         // 받을 데이터 0바이트: 접속만 되면 바로 완료(첫 패킷을 기다리지 않는다). 바로 성공해도 완료는 IOCP 로 온다.
         if (acceptEx(static_cast<SOCKET>(_listenNative), static_cast<SOCKET>(context.socket.Native()),
                      context.addresses.data(), 0, AddressBytes, AddressBytes, &received,
-                     ToOverlapped(context.operation)) == FALSE &&
-            WSAGetLastError() != ERROR_IO_PENDING)
+                     ToOverlapped(context.operation)) == FALSE)
         {
-            context.socket.Close();
-            FinishOne();
-            return false;
+            const auto error = WSAGetLastError(); // 아래 closesocket 이 덮기 전에
+            if (error != ERROR_IO_PENDING)
+            {
+                context.socket.Close();
+                if (--_pending == 0)
+                {
+                    _pendingZero.notify_all();
+                }
+                return error;
+            }
         }
-        return true;
+        return 0;
     }
 
     void Listener::OnAccepted(IoOperation& operation, uint32_t /*bytes*/, const uint32_t error)
@@ -180,7 +199,9 @@ namespace Network
             // 실패한 받기(접속 도중 상대가 끊음 등)도 이 칸에 다시 건다. 다시 걸지 않으면 실패할 때마다 칸이 줄어 결국
             // 접속을 못 받는다. 다음 받기를 먼저 걸고 이번 것을 끝낸다(걸어 둔 수가 잠깐이라도 0 이 되어 Close 가 먼저
             // 끝나지 않게). PostAccept 가 이전 소켓을 닫는다.
-            self.PostAccept(context); // 실패하면 이 칸은 쉰다(남은 칸이 계속 받는다)
+            // 실패하면 이 칸은 쉰다(남은 칸이 계속 받는다). 나중에 다시 걸려면 타이머가 필요해 하트비트·Connector 때
+            // 본다.
+            static_cast<void>(self.PostAccept(context));
         }
         self.FinishOne(); // 이 뒤로 self 를 만지지 않는다(Close 가 기다리다 풀 수 있다)
     }
@@ -196,15 +217,24 @@ namespace Network
 
     void Listener::Close()
     {
+        std::unique_lock lock{_pendingMutex};
         if (!_closing.exchange(true, std::memory_order_acq_rel))
         {
             _socket.Close(); // 걸어 둔 AcceptEx 가 모두 취소되어 오류로 완료된다
         }
-        if (_engine.IsStopped())
+        // 취소된 받기의 완료를 모두 처리할 때까지 기다린다. 기다리는 사이 엔진이 멈춰 끝날 수도 있어 가끔 다시 본다.
+        while (!_pendingZero.wait_for(lock, std::chrono::milliseconds{10}, [this] { return _pending == 0; }))
         {
-            return; // 완료를 처리할 스레드가 없다. 남은 통지는 엔진이 포트를 닫을 때 버려진다
+            if (_engine.IsStopped())
+            {
+                // 엔진 스레드가 모두 끝나 남은 완료를 처리할 쪽이 없다(엔진을 먼저 멈춘 경우: 정해진 순서를 어김).
+                // OS 가 아직 칸에 쓸 수 있어 칸 메모리는 일부러 풀지 않는다(종료 때만 생기는 작은 누수).
+                for (auto& context : _contexts)
+                {
+                    context.release(); // NOLINT(bugprone-unused-return-value): 일부러 풀지 않는다(위)
+                }
+                return;
+            }
         }
-        std::unique_lock lock{_pendingMutex};
-        _pendingZero.wait(lock, [this] { return _pending == 0; });
     }
 } // namespace Network
