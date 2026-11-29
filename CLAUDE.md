@@ -46,7 +46,8 @@ MMORPG 서버를 기능 하나씩 만들면서, **설계 결정마다 벤치마�
 - CodeGen을 만들면 그 뒤로는 **생성된 코드 위에서 개발한다.**
 - 생성 파일은 **손으로 고치지 않는다.** 버그가 나면 CodeGen을 고치고 다시 생성한 뒤 이어서 개발한다. 생성 파일 맨 위에 "자동 생성, 직접 수정 금지"를 넣는다.
 - 생성 파일은 커밋한다(리뷰에서 보이고, UE 빌드가 CodeGen 실행에 기대지 않는다). QA에서 다시 생성해 커밋본과 같은지 확인한다.
-- 출력 위치는 세 곳이다: `server-cpp`(Base 직렬화 사용), `server-cs`(C# 직렬화), `client-ue5`(직렬화까지 포함한 독립 코드, C++20에서 컴파일되게. UE가 `server-cpp/Core`를 직접 참조하지 않는다).
+- 출력 위치는 세 곳이다: `server-cpp/Protocol/Gen/`(Base 직렬화 사용), `server-cs/Protocol/Gen/`(C# 직렬화), `client-ue5`(직렬화까지 포함한 독립 코드, C++20에서 컴파일되게. UE가 `server-cpp/Core`를 직접 참조하지 않는다).
+- **Protocol 위치와 생성 파일 이름(2026-11-29 결정)**: 패킷 코드는 Core 가 아니라 `server-cpp/Protocol/`·`server-cs/Protocol/`(서버와 같은 높이, 서버·BotServer 가 같이 쓴다. Core 는 게임을 모른다). 생성 파일은 `Protocol/Gen/` 폴더에 모으고 이름 끝에 각 언어 관례 표시를 붙인다: C++ `PacketId.gen.h`, C# `PacketId.g.cs`(소스 생성기 표준 표기). 손으로 쓴 파일은 `Gen/` 밖에 둔다. lint·서식 검사 제외는 `Gen/` 폴더 하나로 한다.
 
 ## 폴더 (계획, 필요할 때 만든다)
 
@@ -56,6 +57,7 @@ MMORPG 서버를 기능 하나씩 만들면서, **설계 결정마다 벤치마�
 | `tools/CodeGen/` | C# 콘솔. proto → C++·C# 코드 생성 |
 | `server-cpp/Core/` | C++ 서버 코어. 기술마다 정적 라이브러리 하나(`Base/`, `Messaging/`, `Network/`...), 폴더 이름 = namespace. .h와 .cpp를 같은 폴더에 둔다. include는 `Core/` 기준(`#include "Base/ByteWriter.h"`). 게임을 모른다. 목록은 `PROGRESS.md` |
 | `server-cpp/Core/<Lib>/Tests/` | 라이브러리별 단위 테스트(gtest), 실행 파일 `<Lib>Tests` (예: `BaseTests`) |
+| `server-cpp/Protocol/` | 패킷 코드(손으로 쓴 것 + `Gen/` 생성 파일). 서버·BotServer 가 같이 쓴다. Core 에 두지 않는다(게임 내용) |
 | `server-cpp/Gateway/` | 클라 소켓을 받아 World 로 넘김(게임 로직 없음, 결정 005), 세션별 묶음 전송 |
 | `server-cpp/ZoneServer/` | 전투·이동. 프로세스 하나에 존 여러 개, 존마다 전용 스레드와 틱 |
 | `server-cpp/ZoneServer/Tests/` | 순수 계산 함수(이동 검증, AOI 셀, 범위 판정, 데미지, 확률)만 테스트. 계산 함수와 상태를 바꾸는 코드를 나눠 둔다. 난수는 인자로 받는다 |
@@ -63,7 +65,7 @@ MMORPG 서버를 기능 하나씩 만들면서, **설계 결정마다 벤치마�
 | `server-cpp/BotServer/` | C++ 봇 서버. Core를 공유하고 Gateway에 붙는다 |
 | `server-cpp/Bench/` | C++ 마이크로 벤치마크 (Google Benchmark, Core 링크) |
 | `server-cpp/Tools/` | 확인용 도구 (EchoClient 등) |
-| `server-cs/` | C# 서버(.slnx). 안은 `server-cpp/`와 같은 모양: `Core/<Lib>/`(+`Tests/`), `Gateway/`, `ZoneServer/`, `Bench/` |
+| `server-cs/` | C# 서버(.slnx). 안은 `server-cpp/`와 같은 모양: `Core/<Lib>/`(+`Tests/`), `Protocol/`(+`Gen/`), `Gateway/`, `World/`, `ZoneServer/`, `Bench/` |
 | `client-ue5/` | UE5 5.8 클라이언트(뷰어). Starter Content 없이. 바이너리 에셋은 Git LFS(첫 에셋 때 설정) |
 | `bench/` | 봇 부하 시나리오와 결과 원본(C++/C# 서버 공통) |
 | `testdata/` | 두 언어 테스트가 같이 쓰는 정답 파일(`bytes/*.hex`: 같은 값 → 같은 바이트) |
