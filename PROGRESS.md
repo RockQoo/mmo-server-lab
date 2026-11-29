@@ -4,6 +4,12 @@
 
 ## 설계 결정
 
+### 2026-11-29 서버 구조 기준선 (결정 005)
+
+- **World 중심**: Client → Gateway → World → Zone + BotServer(클라이언트처럼 Gateway 에). 결정 001 의 Coordinator·ServiceServer·DbWriter 는 World 하나로. Gateway → Zone 직접(결정 001)은 같은 봇 부하로 비교할 대안
+- 패킷 이름 `C2WLogin`/`W2CLogin`, `C2ZMove`/`Z2CMove`(Req·Ack 생략, 클라이언트 패킷에 G 없음), 서버끼리 `G2W`·`W2Z`·`Z2W`
+- 공용 데이터는 World, 캐릭터 상태는 Zone. DB 관문은 World 하나 + UnitOfWork + 작업 번호 원장 + Outbox
+
 ### 2026-11-23 개편
 
 - 서버 구조는 **분산 존**(Gateway + Zone, 이후 Coordinator·ServiceServer·DbWriter). 이유와 단계는 `docs/decisions/001-server-architecture.md`

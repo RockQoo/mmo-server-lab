@@ -42,6 +42,7 @@
 | [002-message-queue-object-vs-bytes.md](decisions/002-message-queue-object-vs-bytes.md) | 메시지 큐에 객체 vs 직렬화한 바이트: 같은 프로세스 안은 객체(+ ObjectPool). N:M에서 C++ Lane이 병목, C# Channel이 목표선 |
 | [003-lane-ordering-guarantee.md](decisions/003-lane-ordering-guarantee.md) | Lane의 보장: 같은 Lane에 넣은 일은 Post가 끝난 순서대로(넣은 스레드가 달라도). ConcurrentQueue 제외, 묶어 넣기는 조건부, 콘텐츠 규칙(길드 재료 구매 예) |
 | [004-packet-flow-and-message-router.md](decisions/004-packet-flow-and-message-router.md) | 패킷 흐름(IOCP에서 역직렬화, 수신 단위로 묶어 넣기, PacketDispatcher), MessageRouter 사용법(템플릿 + enum, 컴파일 검사), 틱 위치 R&D |
+| [005-world-centered-structure.md](decisions/005-world-centered-structure.md) | 서버 구조 기준선: World 중심(Client → Gateway → World → Zone, 결정 001 을 바꿈). 패킷 이름 C2W·C2Z(Req·Ack 생략), 공용 데이터는 World, DB 관문 하나 + UnitOfWork + 작업 번호 원장 + Outbox, 다시 볼 조건 4개 |
 
 ### units (단위 보고서)
 

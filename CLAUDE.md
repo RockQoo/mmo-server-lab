@@ -6,7 +6,7 @@ MMORPG 서버를 기능 하나씩 만들면서, **설계 결정마다 벤치마�
 
 | 항목 | 선택 |
 |---|---|
-| 서버 구조 | 분산 존: Gateway + ZoneServer (이후 Coordinator, ServiceServer, DbWriter) |
+| 서버 구조 | **World 중심(2026-11-29, 결정 005)**: Client → Gateway → World → Zone + BotServer. World 가 경로표·로그인·공용 데이터·DB 관문. 결정 001(분산 존, Gateway → Zone 직접)은 비교할 대안으로 남김 |
 | C++ 서버 (주력) | C++23(MSVC `/std:c++latest`. C++26 기능은 MSVC에서 실제로 컴파일되는 것만 쓴다. 2026-11-27 확인 때는 하나도 안 됐다), Windows IOCP 직접 사용, CMake + vcpkg, GoogleTest. 메시지 큐 + 스레드 어피니티 |
 | C# 서버 (비교) | .NET 10 (LTS). async/await, `Channel<T>`, GC 할당 최소화. xUnit, BenchmarkDotNet |
 | 프로토콜 | `proto/` 스키마 하나 → `tools/CodeGen`(C# 콘솔)이 C++·C# 코드를 생성 |
@@ -56,10 +56,10 @@ MMORPG 서버를 기능 하나씩 만들면서, **설계 결정마다 벤치마�
 | `tools/CodeGen/` | C# 콘솔. proto → C++·C# 코드 생성 |
 | `server-cpp/Core/` | C++ 서버 코어. 기술마다 정적 라이브러리 하나(`Base/`, `Messaging/`, `Network/`...), 폴더 이름 = namespace. .h와 .cpp를 같은 폴더에 둔다. include는 `Core/` 기준(`#include "Base/ByteWriter.h"`). 게임을 모른다. 목록은 `PROGRESS.md` |
 | `server-cpp/Core/<Lib>/Tests/` | 라이브러리별 단위 테스트(gtest), 실행 파일 `<Lib>Tests` (예: `BaseTests`) |
-| `server-cpp/Gateway/` | 클라 소켓, 세션별 경로표, 세션별 묶음 전송 |
+| `server-cpp/Gateway/` | 클라 소켓을 받아 World 로 넘김(게임 로직 없음, 결정 005), 세션별 묶음 전송 |
 | `server-cpp/ZoneServer/` | 전투·이동. 프로세스 하나에 존 여러 개, 존마다 전용 스레드와 틱 |
 | `server-cpp/ZoneServer/Tests/` | 순수 계산 함수(이동 검증, AOI 셀, 범위 판정, 데미지, 확률)만 테스트. 계산 함수와 상태를 바꾸는 코드를 나눠 둔다. 난수는 인자로 받는다 |
-| `server-cpp/Coordinator/` 등 | 나중에: `Coordinator/`(등록·배치·조회), `ServiceServer/`(길드·파티), `DbWriter/` |
+| `server-cpp/World/` | World: 세션별 경로표, 로그인, 존 배정·이동, 공용 데이터, DB 관문(결정 005. 결정 001 의 Coordinator·ServiceServer·DbWriter 를 모음) |
 | `server-cpp/BotServer/` | C++ 봇 서버. Core를 공유하고 Gateway에 붙는다 |
 | `server-cpp/Bench/` | C++ 마이크로 벤치마크 (Google Benchmark, Core 링크) |
 | `server-cpp/Tools/` | 확인용 도구 (EchoClient 등) |
