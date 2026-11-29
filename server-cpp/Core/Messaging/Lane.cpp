@@ -87,15 +87,17 @@ namespace Messaging
     void Lane::Stop()
     {
         ASSERT(!IsInLane(), "Lane::Stop called from its own thread");
+        // 풀 Lane 을 일꾼 안에서 멈추면, 기다리는 Lane 을 돌릴 일꾼이 모자라 교착할 수 있다(일꾼 하나면 반드시). 같은
+        // 풀의 다른 Lane 에서 부르는 것도 막는다(Codex 리뷰 R2). 멈추기는 일꾼 밖(서버 종료, LaneGroupSet::Stop)에서.
+        // _stopMutex 보다 먼저 본다: 다른 스레드가 잡고 기다리는 중이면 잠금에서 막혀 검사에 닿지 못한다(다시 리뷰 R1).
+        ASSERT(_pool == nullptr || !_pool->IsInWorker(),
+               "Lane::Stop of a pooled lane called from a worker of the same pool");
         // 동시에 부르면 뒤에 온 쪽은 앞쪽 join 이 끝난 뒤 joinable 이 false 라 바로 돌아간다(Scheduler::Stop 과 같다).
         // _mutex 를 쓰지 않는 이유: join 하는 동안 잡고 있으면 Run 이 일을 꺼내지 못해 교착한다.
         const std::scoped_lock stopLock{_stopMutex};
         if (_pool != nullptr)
         {
             // 풀 Lane: 새 일을 막고, 줄에 섰거나 도는 묶음이 다 끝날 때까지 기다린다(RunBatch 가 잠금 안에서 깨운다)
-            // 일꾼 안에서 기다리면, 기다리는 Lane 을 돌릴 일꾼이 모자라 교착할 수 있다(일꾼 하나면 반드시). 같은 풀의
-            // 다른 Lane 에서 부르는 것도 막는다(Codex 리뷰 R2). 멈추기는 일꾼 밖(서버 종료, LaneGroupSet::Stop)에서.
-            ASSERT(!_pool->IsInWorker(), "Lane::Stop of a pooled lane called from a worker of the same pool");
             std::unique_lock lock{_mutex};
             _stopping = true;
             _wake.wait(lock, [this] { return !_scheduled; });
