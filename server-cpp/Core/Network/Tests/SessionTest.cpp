@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -529,6 +530,37 @@ TEST(Session, SlowReceiverOverflowDisconnects)
     }
     ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
     EXPECT_TRUE(WaitUntil([&] { return server.AllSessionsGone(); }));
+    const std::scoped_lock lock{server.events.mutex};
+    EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::SendOverflow});
+}
+
+// Lane 이 바빠 Lane 밖의 Send 가 복사본을 쌓기만 해도, 상한(쌓인 양)에서 멈추고 SendOverflow 로 끊긴다(Codex 리뷰 R1).
+// 두 Lane 을 모두 막아 두고 보낸다. 막지 않은 것처럼 계속 true 면 복사본이 끝없이 쌓인다.
+TEST(Session, SendFromOutsideLaneIsBoundedWhileLaneBusy)
+{
+    constexpr auto Limit = std::size_t{64} * 1024;
+    Server server{Network::MaxPacketSize, Limit};
+    const auto client = Connect(server.listener->Port());
+    ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 1; }));
+    std::promise<void> release;
+    const auto released = release.get_future().share();
+    for (auto i = std::size_t{}; i < server.network.Count(); ++i)
+    {
+        ASSERT_TRUE(server.network.At(i).Post([released] { released.wait(); }));
+    }
+    {
+        const auto session = server.SessionAt(0);
+        const auto packet = Packet(0x0101, std::vector<std::byte>(1000));
+        auto sent = std::size_t{};
+        while (sent < 10'000 && session->Send(packet))
+        {
+            ++sent;
+        }
+        EXPECT_LE(sent * packet.size(), Limit); // 상한을 넘기 전에 false
+        EXPECT_FALSE(session->IsConnected());
+    }
+    release.set_value();
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
     const std::scoped_lock lock{server.events.mutex};
     EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::SendOverflow});
 }

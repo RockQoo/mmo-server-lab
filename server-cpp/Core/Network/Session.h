@@ -109,9 +109,8 @@ namespace Network
         void Disconnect() noexcept;
 
         // 완성 패킷(머리 포함, 머리의 크기 = packet.size())을 보내기 버퍼에 복사한다. 어느 스레드에서든(OnPacket
-        // 안에서도) 불러도 된다. 끊겼거나 끊기는 중이면 false(보내지 않는다). Lane 안에서 불렀을 때 상한을 넘으면
-        // SendOverflow 로 끊고 false. Lane 밖에서 불렀으면 Lane 에 넘긴 것까지만 알 수 있어, 상한 초과는 Lane 에서 끊는
-        // 것으로만 보인다.
+        // 안에서도) 불러도 된다. 끊겼거나 끊기는 중이면 false(보내지 않는다). 쌓인 양(Lane 으로 가는 중인 복사본 +
+        // 보내기 버퍼)이 상한을 넘으면 SendOverflow 로 끊고 false. 어느 스레드에서 불러도 복사하기 전에 검사한다.
         bool Send(std::span<const std::byte> packet);
 
         [[nodiscard]] bool IsConnected() const noexcept
@@ -129,7 +128,8 @@ namespace Network
         void HandleRecv(uint32_t bytes, uint32_t error);                            // Lane
         void Finish(DisconnectReason reason, uint32_t osError);
 
-        bool Enqueue(std::span<const std::byte> packet); // Lane: 보내기 버퍼에 쌓고 Flush 를 한 번 넣는다
+        bool Reserve(std::size_t bytes);                 // 쌓인 양에 bytes 를 더한다. 상한을 넘으면 끊고 false
+        void Enqueue(std::span<const std::byte> packet); // Lane: 자리를 잡아 둔 패킷을 쌓고 Flush 를 한 번 넣는다
         void Flush();                                    // Lane: 걸린 송신이 없으면 쌓인 것을 보낸다
         void PostSend();                                 // Lane: _sending[_sendOffset..] 을 보낸다
         static void OnSend(IoOperation& operation, uint32_t bytes, uint32_t error); // IOCP 스레드: Lane 에 넘김
@@ -152,6 +152,9 @@ namespace Network
         std::size_t _sendOffset{};         // _sending 에서 이미 보낸 바이트(일부만 보내고 완료된 경우)
         bool _sendPosted{};                // WSASend 가 걸려 있다(완료를 Lane 에서 처리할 때까지)
         bool _flushPosted{};               // Flush 일을 Lane 에 넣었고 아직 돌지 않았다
+        // Lane 으로 가는 중인 복사본 + _sendQueue 의 바이트(Codex 리뷰 R1). Send 가 복사 전에 더하고, _sendQueue 를
+        // _sending 으로 넘길 때 뺀다. 어느 스레드의 Send 든 같은 상한을 본다.
+        std::atomic<std::size_t> _queuedBytes{};
         std::size_t _maxSendQueueBytes;
         IoOperation _sendOperation;
         std::shared_ptr<Session> _sendSelf; // 걸어 둔 송신이 쥐는 참조. 송신 완료에서 놓는다
