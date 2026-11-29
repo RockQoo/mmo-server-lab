@@ -135,6 +135,10 @@ namespace Network
     void Session::Finish(const DisconnectReason reason, const uint32_t osError)
     {
         _disconnecting.store(true, std::memory_order_release);
+        // 연결을 끝낸다(상대가 FIN 을 본다). 세션 참조를 누가 쥐고 있어도 끊김이 전해진다. 핸들은 닫지 않는다: 다른
+        // 스레드의 Disconnect 가 같은 값으로 CancelIoEx 를 부를 수 있고, 닫으면 그 값이 다른 소켓에 다시 쓰일 수 있다.
+        // 핸들은 세션이 사라질 때 닫는다. 정상 종료(보낼 것 다 보내고 닫기, graceful close)는 나중 일이다.
+        shutdown(static_cast<SOCKET>(_socket.Native()), SD_BOTH);
         const auto actual = _requested.load(std::memory_order_acquire) ? DisconnectReason::Requested : reason;
         _events.OnDisconnected(*this, actual, actual == DisconnectReason::Requested ? 0 : osError);
     }

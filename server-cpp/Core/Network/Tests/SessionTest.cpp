@@ -290,6 +290,24 @@ TEST(Session, DisconnectFromOtherThread)
     EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::Requested});
 }
 
+// 세션 참조를 쥔 채로 끊어도 상대는 끊김(FIN)을 본다. 소켓 핸들은 세션이 사라질 때 닫지만, 끊을 때 shutdown 한다.
+TEST(Session, DisconnectWhileHoldingSessionClosesConnection)
+{
+    Server server;
+    const auto client = Connect(server.listener->Port());
+    const DWORD timeoutMs = 5000; // 고치기 전처럼 FIN 이 안 오면 영원히 기다리지 않게
+    setsockopt(static_cast<SOCKET>(client.Native()), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs),
+               sizeof(timeoutMs));
+    ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 1; }));
+    const auto session = server.SessionAt(0); // 끝까지 쥐고 있는다
+    session->Disconnect();
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    char byte{};
+    const auto got = recv(static_cast<SOCKET>(client.Native()), &byte, 1, 0);
+    const auto error = got < 0 ? WSAGetLastError() : 0;
+    EXPECT_TRUE(got == 0 || (got < 0 && error != WSAETIMEDOUT)) << "recv=" << got << " WSA " << error;
+}
+
 // OnPacket 안에서 Disconnect: 같은 수신에 붙어 온 뒤 패킷은 버린다.
 TEST(Session, DisconnectInsideOnPacketDropsRest)
 {
