@@ -33,6 +33,8 @@
 | [codegen.html](journal/codegen.html) | CodeGen 검토: 지금 만들지 않는 이유(쓸 곳 없음, Network 결정에 기댐), 할 일(타입·enum·패킷 ID·상수·프로토콜 해시), 형식 JSON 통일(두 언어 라이브러리 기준), 생성 방식(C# 원시 문자열), 파일 나누기(누가 아는가), ID 분류+번호와 0x80 서버 전용, 처리는 Dispatcher 등록 |
 | [crashdump.html](journal/crashdump.html) | 덤프 분석: WinDbg(cdb)로 C++·C# 덤프를 열어 콜스택 확인, 심볼(pdb) 경로, release pdb가 없던 문제, 데드락 찾는 법(`~*kn`, `!syncblk`), 서버가 죽거나 멈췄을 때 순서 |
 | [messagequeue.html](journal/messagequeue.html) | 메시지 큐: 객체 vs 직렬화한 바이트, 생산자 N → 소비자 M 측정 틀, N:M에서 C++ Lane이 C# Channel보다 느린 이유(가설), "C# Channel은 lock-free"를 소스로 바로잡은 일 |
+| [iocp.html](journal/iocp.html) | IOCP 완료 통지: C++ 에코가 C#보다 느렸던 원인 찾기(소켓 옵션 FILE_SKIP_COMPLETION_PORT_ON_SUCCESS 비교, 프로파일러, 하나씩 빼 보기), 진짜 원인은 WSASend 를 묶지 않은 것(바로잡음 포함), [지금]·[변경안] 그림 |
+| [network-group.html](journal/network-group.html) | Network 그룹 설계: IOCP 스레드는 완료만 꺼내 세션의 Network Lane 에 넘기고, 받기·PacketDispatcher·보내기 모으기는 Network Lane 에서, 로직은 Basic 그룹. 용어(LaneGroupKind·LaneGroupSet), 순서 그림, epoll 로 옮길 때, C#은 바꾸지 않는 것 |
 
 ### decisions (설계 결정)
 

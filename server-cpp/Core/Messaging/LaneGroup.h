@@ -40,6 +40,11 @@ namespace Messaging
         LaneGroup(LaneGroup&&) = delete;
         LaneGroup& operator=(LaneGroup&&) = delete;
 
+        // 모든 Lane을 멈춘다(각자 남은 일을 처리하고 끝남). Lane 객체는 남아 있어 그 뒤의 Post는 false를 돌려준다.
+        // 그룹 여러 개를 차례로 멈출 때(LaneGroupSet) 쓴다: 먼저 멈춘 그룹에 아직 도는 그룹이 넣어도 안전하다.
+        // 두 번, 다른 스레드에서 불러도 된다(Lane::Stop과 같다). Lane 스레드 안에서 부르면 안 된다.
+        void Stop();
+
         // 키로 Lane을 고른다. 같은 키는 항상 같은 Lane.
         [[nodiscard]] Lane& LaneFor(const uint64_t key) noexcept;
 

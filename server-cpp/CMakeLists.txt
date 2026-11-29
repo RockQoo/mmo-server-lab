@@ -133,11 +133,15 @@ add_library(Messaging STATIC
     Core/Messaging/Lane.h
     Core/Messaging/LaneGroup.cpp
     Core/Messaging/LaneGroup.h
+    Core/Messaging/LaneGroupKind.h
+    Core/Messaging/LaneGroupSet.cpp
+    Core/Messaging/LaneGroupSet.h
 )
 target_link_libraries(Messaging PUBLIC Base)
 set_target_properties(Messaging PROPERTIES FOLDER Core/Messaging)
 
 add_executable(MessagingTests
+    Core/Messaging/Tests/LaneGroupSetTest.cpp
     Core/Messaging/Tests/LaneGroupTest.cpp
     Core/Messaging/Tests/LaneTest.cpp
 )

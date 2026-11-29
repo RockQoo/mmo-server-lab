@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>개발일지: IOCP 완료 통지</title>
+<style>
+:root {
+  --bg: #f7f7f5; --card: #ffffff; --text: #1f2328; --muted: #5d6670; --line: #d8dbe0;
+  --accent: #2f6fde; --accent-soft: #e8f0fd;
+  --cpp: #2f6fde; --cpp-soft: #e8f0fd; --cs: #7a4fd6; --cs-soft: #f0ebfb;
+  --ok: #1f8a4c; --ok-soft: #e7f5ec; --warn: #b54708; --warn-soft: #fdf0e6;
+  --code: #f1f2f4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #16181c; --card: #1e2127; --text: #e6e8eb; --muted: #9aa3ad; --line: #343941;
+    --accent: #6ea2ff; --accent-soft: #1f2b40;
+    --cpp: #6ea2ff; --cpp-soft: #1f2b40; --cs: #b69cf5; --cs-soft: #2a2340;
+    --ok: #5cc98a; --ok-soft: #1b2e23; --warn: #f0a060; --warn-soft: #33251a;
+    --code: #262a30;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #16181c; --card: #1e2127; --text: #e6e8eb; --muted: #9aa3ad; --line: #343941;
+  --accent: #6ea2ff; --accent-soft: #1f2b40;
+  --cpp: #6ea2ff; --cpp-soft: #1f2b40; --cs: #b69cf5; --cs-soft: #2a2340;
+  --ok: #5cc98a; --ok-soft: #1b2e23; --warn: #f0a060; --warn-soft: #33251a;
+  --code: #262a30;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.65 "Pretendard", "Malgun Gothic", system-ui, sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 26px; margin: 0 0 4px; }
+h2 { font-size: 19px; margin: 36px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 16px; margin: 20px 0 8px; }
+.sub { color: var(--muted); margin: 0 0 20px; }
+.muted { color: var(--muted); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin: 12px 0; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
+.tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 99px; margin-right: 6px; }
+.tag.ok { background: var(--ok-soft); color: var(--ok); }
+.tag.warn { background: var(--warn-soft); color: var(--warn); }
+.card.old { border-top: 3px solid var(--warn); }
+.card.new { border-top: 3px solid var(--ok); }
+code { font-family: "Cascadia Code", Consolas, monospace; font-size: 13px; background: var(--code); padding: 1px 5px; border-radius: 4px; }
+pre { background: var(--code); border-radius: 8px; padding: 12px 14px; overflow-x: auto; font-size: 13px; line-height: 1.5; margin: 8px 0; }
+pre code { background: none; padding: 0; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font-size: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+th { background: var(--accent-soft); font-weight: 600; white-space: nowrap; }
+tr:last-child td { border-bottom: none; }
+ul { padding-left: 20px; margin: 6px 0; }
+.diagram { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 12px 0; }
+.diagram svg { width: 100%; height: auto; display: block; }
+.box { fill: var(--card); stroke: var(--line); stroke-width: 1.5; }
+.box.k { fill: var(--warn-soft); stroke: var(--warn); }
+.box.u { fill: var(--accent-soft); stroke: var(--accent); }
+.box.g { fill: var(--ok-soft); stroke: var(--ok); }
+.t { fill: var(--text); font-size: 13px; }
+.s { fill: var(--muted); font-size: 11px; }
+.ar { stroke: var(--muted); stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+.ar.bad { stroke: var(--warn); }
+.ar.good { stroke: var(--ok); }
+</style>
+</head>
+<body>
+<main>
+<h1>IOCP: 무엇이 느렸나, 어떻게 바꾸나</h1>
+<p class="sub">2026-11-29 · C++ 서버가 C# 보다 느린 원인 분석(ⓐ) · 결론 먼저, 그 아래는 처음 세운 가설(바로잡음)</p>
+
+<h2>결론: 문제는 "묶어 보내기"가 없던 것</h2>
+<div class="card">
+<p>에코 클라이언트는 연결마다 패킷 8개를 띄워 둔다(depth 8). 서버는 한 번 받을 때 패킷 여러 개를 같이 받고, 패킷마다 <code>OnPacket</code> → <code>Send</code> 를 부른다. 이때 <b>WSASend 를 몇 번 하느냐</b>가 커널 시간을 정했다. 소켓 옵션(skip, 배치 크기, 받기 크기)은 거의 상관없었다.</p>
+</div>
+
+<h3>[지금] 묶음이 "우연히" 생긴다</h3>
+<div class="diagram">
+<svg viewBox="0 0 980 230" role="img" aria-label="지금: 첫 패킷은 바로 보내고 나머지는 송신 완료를 기다리는 동안 쌓인다">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--muted)"/></marker></defs>
+<text class="t" x="10" y="24">IOCP 스레드</text>
+<rect class="box u" x="110" y="8" width="110" height="26" rx="6"/><text class="s" x="165" y="25" text-anchor="middle">받기 완료(8개)</text>
+<rect class="box g" x="230" y="8" width="62" height="26" rx="6"/><text class="s" x="261" y="25" text-anchor="middle">#1 Send</text>
+<rect class="box" x="300" y="8" width="300" height="26" rx="6"/><text class="s" x="450" y="25" text-anchor="middle">#2 ~ #8 Send → 걸린 송신이 있어 줄에 쌓기만</text>
+<rect class="box u" x="690" y="8" width="110" height="26" rx="6"/><text class="s" x="745" y="25" text-anchor="middle">송신 완료 → OnSend</text>
+<text class="t" x="10" y="104">커널·선</text>
+<rect class="box k" x="230" y="88" width="120" height="30" rx="6"/><text class="s" x="290" y="107" text-anchor="middle">WSASend ①: 1개</text>
+<rect class="box k" x="690" y="88" width="160" height="30" rx="6"/><text class="s" x="770" y="107" text-anchor="middle">WSASend ②: 7개</text>
+<rect class="box k" x="360" y="88" width="320" height="30" rx="6" style="fill:none;stroke-dasharray:4 4"/><text class="s" x="520" y="107" text-anchor="middle">완료 통지가 돌아오는 시간(이 틈에 쌓인다)</text>
+<path class="ar" d="M261,34 L261,86"/><path class="ar" d="M745,34 L745,86"/><path class="ar" d="M350,103 L688,103"/>
+<text class="t" x="10" y="160">결과</text>
+<text class="s" x="110" y="160">받은 8개를 WSASend 2번(측정 평균: WSASend 1번에 패킷 약 4개). 묶음 크기는 완료 통지가 얼마나 늦게 오느냐에 달려 있다.</text>
+<text class="s" x="110" y="182">→ 의도한 묶음이 아니라 "기다리는 틈"에 기대는 우연. 틈이 줄면 묶음도 준다.</text>
+<text class="s" x="110" y="210">C++ 서버 64×8: 206만/s, 1000×8: 179만/s (C# 기본 254만·264만)</text>
+</svg>
+</div>
+
+<h3>[지금 + skip] 틈이 없어지자 패킷마다 보낸다(그래서 3배 느려졌다)</h3>
+<div class="diagram">
+<svg viewBox="0 0 980 170" role="img" aria-label="skip: 송신이 바로 끝나 패킷마다 WSASend">
+<text class="t" x="10" y="24">IOCP 스레드</text>
+<rect class="box u" x="110" y="8" width="110" height="26" rx="6"/><text class="s" x="165" y="25" text-anchor="middle">받기 완료(8개)</text>
+<rect class="box g" x="230" y="8" width="80" height="26" rx="6"/><text class="s" x="270" y="25" text-anchor="middle">#1 Send</text>
+<rect class="box g" x="320" y="8" width="80" height="26" rx="6"/><text class="s" x="360" y="25" text-anchor="middle">#2 Send</text>
+<rect class="box g" x="410" y="8" width="80" height="26" rx="6"/><text class="s" x="450" y="25" text-anchor="middle">#3 Send</text>
+<text class="s" x="520" y="25">… #8 Send</text>
+<text class="t" x="10" y="94">커널·선</text>
+<rect class="box k" x="230" y="78" width="80" height="28" rx="6"/><text class="s" x="270" y="96" text-anchor="middle">WSASend 1개</text>
+<rect class="box k" x="320" y="78" width="80" height="28" rx="6"/><text class="s" x="360" y="96" text-anchor="middle">WSASend 1개</text>
+<rect class="box k" x="410" y="78" width="80" height="28" rx="6"/><text class="s" x="450" y="96" text-anchor="middle">WSASend 1개</text>
+<text class="s" x="520" y="96">… 8번</text>
+<path class="ar bad" d="M270,34 L270,76"/><path class="ar bad" d="M360,34 L360,76"/><path class="ar bad" d="M450,34 L450,76"/>
+<text class="s" x="110" y="140">WSASend 가 그 자리에서 끝나 "걸린 송신"이 바로 풀린다 → 다음 Send 도 바로 WSASend. 8개를 8번에. 64만/s 로 떨어짐.</text>
+</svg>
+</div>
+
+<h3>[변경안] 받은 묶음을 다 처리한 뒤 한 번에 보낸다</h3>
+<div class="diagram">
+<svg viewBox="0 0 980 200" role="img" aria-label="변경안: Send 는 쌓기만, 묶음 끝에서 한 번 WSASend">
+<text class="t" x="10" y="24">IOCP 스레드</text>
+<rect class="box u" x="110" y="8" width="110" height="26" rx="6"/><text class="s" x="165" y="25" text-anchor="middle">받기 완료(8개)</text>
+<rect class="box" x="230" y="8" width="360" height="26" rx="6"/><text class="s" x="410" y="25" text-anchor="middle">#1 ~ #8 OnPacket → Send: 줄에 쌓기만(이 세션의 받기 처리 중이라)</text>
+<rect class="box g" x="600" y="8" width="130" height="26" rx="6"/><text class="s" x="665" y="25" text-anchor="middle">묶음 끝: FlushSend</text>
+<rect class="box u" x="740" y="8" width="110" height="26" rx="6"/><text class="s" x="795" y="25" text-anchor="middle">다음 받기 걸기</text>
+<text class="t" x="10" y="94">커널·선</text>
+<rect class="box k" x="600" y="78" width="160" height="28" rx="6"/><text class="s" x="680" y="96" text-anchor="middle">WSASend ①: 8개</text>
+<path class="ar good" d="M665,34 L665,76"/>
+<text class="s" x="110" y="140">받은 묶음 하나에 WSASend 한 번(측정: 1번에 8개). 완료 통지가 언제 오든 상관없다.</text>
+<text class="s" x="110" y="164">64×8: 206만 → <tspan style="fill:var(--ok);font-weight:600">280만</tspan>/s, 1000×8: 179만 → <tspan style="fill:var(--ok);font-weight:600">283만</tspan>/s (C# 기본 254만·264만을 넘는다)</text>
+<text class="s" x="110" y="188">skip 을 같이 켜면 +1% 정도(283만·286만). 꺼내는 수 1024·받기 4KB 는 효과 없음.</text>
+</svg>
+</div>
+
+<h3>실제 서버에서는: Lane 묶음 끝에서 보낸다</h3>
+<div class="diagram">
+<svg viewBox="0 0 980 190" role="img" aria-label="실제 서버: 게임 로직은 Lane 에서, Lane 묶음 끝에 세션마다 한 번 보낸다">
+<rect class="box u" x="10" y="20" width="170" height="50" rx="8"/><text class="t" x="95" y="42" text-anchor="middle">Session OnPacket</text><text class="s" x="95" y="60" text-anchor="middle">IOCP 스레드</text>
+<rect class="box" x="230" y="20" width="200" height="50" rx="8"/><text class="t" x="330" y="42" text-anchor="middle">Lane 에 넘김(결정 004)</text><text class="s" x="330" y="60" text-anchor="middle">게임 로직은 Lane 스레드</text>
+<rect class="box" x="480" y="20" width="230" height="50" rx="8"/><text class="t" x="595" y="42" text-anchor="middle">Lane 이 메시지 묶음 처리</text><text class="s" x="595" y="60" text-anchor="middle">세션 A·B·C 에 Send = 쌓기만</text>
+<rect class="box g" x="760" y="20" width="200" height="50" rx="8"/><text class="t" x="860" y="42" text-anchor="middle">묶음 끝: 세션마다 Flush</text><text class="s" x="860" y="60" text-anchor="middle">A·B·C 각각 WSASend 1번</text>
+<path class="ar" d="M180,45 L228,45"/><path class="ar" d="M430,45 L478,45"/><path class="ar good" d="M710,45 L758,45"/>
+<text class="s" x="10" y="110">에코 실험은 OnPacket 안에서 Send 를 불러 "받기 끝"에서 보냈다. 실제 서버는 Send 를 Lane 에서 부르므로 같은 효과를 내려면</text>
+<text class="s" x="10" y="130">"Lane 이 묶음을 다 처리한 끝"에 보내야 한다. Gateway 의 "세션별 묶음 전송"(처음 계획)과 같은 생각이다.</text>
+<text class="s" x="10" y="160">정할 것: 자동(받기 끝·Lane 묶음 끝에 Core 가 알아서 보냄) vs 명시(Send 는 쌓기만, 부르는 쪽이 Flush)</text>
+</svg>
+</div>
+
+<div class="card old">
+<p><span class="tag warn">바로잡음</span>아래 "왜 보나"부터는 처음 세운 가설(바로 끝난 I/O 의 완료 통지가 원인, skip 으로 해결)이다. 재 보니 skip 만 켜면 3배 느려졌고(묶음이 사라짐), 원인은 보내기 횟수였다. 기록으로 남긴다.</p>
+</div>
+
+<h2>왜 보나</h2>
+<div class="card">
+<p>에코 벤치(64B, 1000 연결 × 8 파이프라인)에서 C# 서버 270만/s, C++ 서버 178만/s. 프로파일러로 보니 C++ 서버 CPU 의 <b>약 92% 가 커널</b>(Windows 네트워크 스택)이고 우리 코드는 1.5% 안팎이다. 에코 하나에 쓰는 커널 시간이 C# 의 약 1.9배다. 원인은 C++ 언어가 아니라 우리 코드가 커널을 부르는 방식이다.</p>
+<p>임시 카운터로 센 것(C++ 서버 A, 8스레드):</p>
+<div class="table-wrap"><table>
+<tr><th>부하</th><th>패킷당 WSASend</th><th>WSASend 바로 성공</th><th>패킷당 WSARecv</th><th>WSARecv 바로 성공</th></tr>
+<tr><td>1×1</td><td>1.0</td><td><b>100%</b></td><td>1.0</td><td>0.1%</td></tr>
+<tr><td>64×8</td><td>0.25</td><td><b>100%</b></td><td>0.15</td><td>4~11%</td></tr>
+<tr><td>1000×8</td><td>0.26</td><td><b>100%</b></td><td>0.23</td><td>약 60%</td></tr>
+</table></div>
+<p>바로 성공한 I/O 도 지금은 매번 완료 포트에 통지가 쌓이고, IOCP 스레드가 다시 꺼내 처리한다. .NET 은 TCP 소켓에 <code>FILE_SKIP_COMPLETION_PORT_ON_SUCCESS</code> 를 켜고, 바로 성공하면 그 자리에서 처리한다(소스 확인: <code>SafeSocketHandle.Windows.cs</code>, <code>SocketAsyncEventArgs.Windows.cs</code> 의 <code>GetIOCPResult</code>).</p>
+</div>
+
+<h2>기존안: 바로 끝나도 완료 포트를 거친다</h2>
+<div class="diagram">
+<svg viewBox="0 0 980 250" role="img" aria-label="기존 송신 흐름">
+
+<rect class="box u" x="10" y="30" width="150" height="50" rx="8"/><text class="t" x="85" y="52" text-anchor="middle">Send(packet)</text><text class="s" x="85" y="70" text-anchor="middle">부른 스레드(Lane 등)</text>
+<rect class="box u" x="200" y="30" width="150" height="50" rx="8"/><text class="t" x="275" y="52" text-anchor="middle">PostSend</text><text class="s" x="275" y="70" text-anchor="middle">WSASend 호출</text>
+<rect class="box k" x="390" y="30" width="170" height="50" rx="8"/><text class="t" x="475" y="52" text-anchor="middle">커널: 보내기 끝</text><text class="s" x="475" y="70" text-anchor="middle">바로 성공(100%)</text>
+<rect class="box k" x="600" y="30" width="170" height="50" rx="8"/><text class="t" x="685" y="52" text-anchor="middle">완료 포트에 통지</text><text class="s" x="685" y="70" text-anchor="middle">하지 않아도 될 일</text>
+<rect class="box u" x="600" y="150" width="170" height="50" rx="8"/><text class="t" x="685" y="172" text-anchor="middle">IOCP 스레드 GQCS</text><text class="s" x="685" y="190" text-anchor="middle">통지를 꺼냄</text>
+<rect class="box u" x="390" y="150" width="170" height="50" rx="8"/><text class="t" x="475" y="172" text-anchor="middle">OnSend</text><text class="s" x="475" y="190" text-anchor="middle">쌓인 것 있으면 다시</text>
+<path class="ar" d="M160,55 L198,55"/><path class="ar" d="M350,55 L388,55"/><path class="ar bad" d="M560,55 L598,55"/><path class="ar bad" d="M685,80 L685,148"/><path class="ar bad" d="M600,175 L562,175"/><path class="ar" d="M390,175 L275,175 L275,82"/>
+<text class="s" x="300" y="215">쌓인 것이 있으면 PostSend 로 돌아간다</text>
+</svg>
+</div>
+<div class="card old">
+<p><span class="tag warn">기존</span>수신도 같다: <code>PostRecv</code> → WSARecv → (데이터가 이미 와 있으면 바로 성공) → 완료 포트 통지 → IOCP 스레드 → <code>OnRecv</code> → 패킷 처리 → 다시 <code>PostRecv</code>.</p>
+<ul>
+<li>완료 하나마다 커널이 통지를 완료 포트 줄에 넣고(그리고 IOCP 스레드가 꺼내고), 우리 쪽 처리 함수가 한 번 더 돈다.</li>
+<li>1000×8 에서 완료는 패킷당 약 0.5개(송신 0.26 + 수신 0.23). 송신은 전부, 수신은 60% 가 이미 끝난 것인데도 통지를 거친다.</li>
+</ul>
+</div>
+
+<h2>변경안: 바로 끝나면 그 자리에서 처리한다(.NET 과 같은 방식)</h2>
+<div class="diagram">
+<svg viewBox="0 0 980 250" role="img" aria-label="변경 송신 흐름">
+<rect class="box u" x="10" y="30" width="150" height="50" rx="8"/><text class="t" x="85" y="52" text-anchor="middle">Send(packet)</text><text class="s" x="85" y="70" text-anchor="middle">부른 스레드</text>
+<rect class="box u" x="200" y="30" width="170" height="50" rx="8"/><text class="t" x="285" y="52" text-anchor="middle">SendLoop</text><text class="s" x="285" y="70" text-anchor="middle">WSASend 호출</text>
+<rect class="box k" x="410" y="30" width="170" height="50" rx="8"/><text class="t" x="495" y="52" text-anchor="middle">커널: 보내기 끝</text><text class="s" x="495" y="70" text-anchor="middle">바로 성공</text>
+<rect class="box g" x="410" y="150" width="170" height="50" rx="8"/><text class="t" x="495" y="172" text-anchor="middle">그 자리에서 처리</text><text class="s" x="495" y="190" text-anchor="middle">보낸 만큼 넘기고 다음</text>
+<rect class="box k" x="660" y="30" width="170" height="50" rx="8"/><text class="t" x="745" y="52" text-anchor="middle">대기(PENDING)일 때만</text><text class="s" x="745" y="70" text-anchor="middle">완료 포트 → OnSend</text>
+<path class="ar" d="M160,55 L198,55"/><path class="ar" d="M370,55 L408,55"/><path class="ar good" d="M495,80 L495,148"/><path class="ar good" d="M410,175 L285,175 L285,82"/><path class="ar" d="M580,55 L658,55"/>
+<text class="s" x="600" y="45">보낼 곳이 꽉 찼을 때만</text>
+<text class="s" x="200" y="215">쌓인 것이 있으면 같은 반복 안에서 다시 WSASend, 없으면 끝(완료 포트를 안 거친다)</text>
+</svg>
+</div>
+
+<div class="grid2">
+<div class="card new">
+<h3>송신</h3>
+<pre><code>Session::Start
+  SetFileCompletionNotificationModes(socket,
+    SKIP_COMPLETION_PORT_ON_SUCCESS | SKIP_SET_EVENT_ON_HANDLE)
+  실패하면(LSP 등) 이 세션은 기존 방식으로
+
+SendLoop()            // Send·OnSend 가 부른다
+  for (;;)
+    _sendSelf = self; WSASend(..., &sent, overlapped)
+    대기(PENDING)  → return  // 완료가 OnSend 로 온다
+    실패           → _sendSelf 놓기, Close(Error); return
+    바로 성공      → _sendSelf 놓기  // 통지가 안 오므로
+      _sendOffset += sent
+      남았으면 continue          // 일부만 보냄
+      잠금: 쌓인 것 없으면 _sendPosted = false; return
+            있으면 교체하고 continue</code></pre>
+</div>
+<div class="card new">
+<h3>수신</h3>
+<pre><code>OnRecv(bytes, error)  // 완료 포트에서 온 것
+  ReceiveLoop(bytes, error)
+
+ReceiveLoop(bytes, error)
+  for (;;)
+    오류·0바이트·끊는 중 → Finish; return
+    패킷 자르기 → OnPacket (지금과 같다)
+    _recvSelf = self; WSARecv(..., &got, overlapped)
+    대기(PENDING)  → return   // 완료가 OnRecv 로 온다
+    실패           → Finish(Error); return
+    바로 성공      → _recvSelf 놓기, bytes = got, continue
+
+Start 의 첫 수신이 바로 성공하면 Start 안에서
+OnPacket 을 부르지 않고 engine.Post 로 넘긴다
+(아직 세션을 돌려주기 전이라)</code></pre>
+</div>
+</div>
+
+<h2>바뀌지 않는 것</h2>
+<div class="card">
+<ul>
+<li>걸린 송신은 언제나 하나(<code>_sendPosted</code>), 걸린 수신도 하나. 두 벡터 교체로 모아 보내기, 보낼 줄 상한(SendOverflow).</li>
+<li>한 세션의 OnPacket 은 한 번에 하나, 받은 순서대로. OnDisconnected 는 수신 쪽에서 한 번.</li>
+<li>세션 수명(A안): 걸린 I/O 가 <code>_recvSelf</code>·<code>_sendSelf</code> 를 쥔다. 바로 성공하면 통지가 안 오므로 그 자리에서 놓는다.</li>
+<li><code>Disconnect</code> = <code>CancelIoEx</code>. 대기 중인 I/O 만 취소되고 오류로 완료된다(지금과 같다).</li>
+<li>C안 <code>SessionPool</code> 도 같은 모양으로 바꾼다(핀을 거는 동안 쥐는 규칙은 그대로). C# 은 런타임이 이미 이렇게 해서 바꿀 것이 없다.</li>
+</ul>
+</div>
+
+<h2>Trade-off</h2>
+<div class="table-wrap"><table>
+<tr><th>얻는 것</th><th>잃는 것·주의할 것</th></tr>
+<tr><td>바로 끝난 I/O 의 완료 통지가 없어진다. 1000×8 기준 패킷당 완료 약 0.5개 → 약 0.1개(송신 0, 수신 40%만, <b>추측</b>: 카운터로 다시 잰다)</td>
+<td>송신 처리(다음 묶음 보내기)가 Send 를 부른 스레드에서 돈다. 지금도 첫 WSASend 는 그 스레드가 하지만, 이제 이어지는 보내기까지 한다. 다른 스레드가 계속 쌓으면 한 호출이 오래 돌 수 있다 → 반복 상한(예: N번 넘으면 <code>engine.Post</code> 로 넘김)을 둔다</td></tr>
+<tr><td>IOCP 스레드가 통지를 꺼내고 처리 함수를 한 번 더 도는 일이 준다</td>
+<td>한 연결에 데이터가 계속 들어오면 수신 반복이 IOCP 스레드 하나를 오래 잡는다 → 같은 반복 상한</td></tr>
+<tr><td>.NET 과 같은 방식이라 C++·C# 비교가 "같은 일"에 가까워진다</td>
+<td>코드 경로가 둘(바로 성공 / 대기)이 되어 시험할 곳이 늘어난다. 소켓에 설정이 안 먹으면(비 IFS LSP 등) 기존 방식으로 돌아가는 경로도 남긴다</td></tr>
+</table></div>
+
+<h2>합격선과 재는 법</h2>
+<div class="card">
+<ul>
+<li>같은 에코 2×3 매트릭스(64B, 1×1·64×8·1000×8, 3회 중앙값)와 임시 카운터(패킷당 완료 수), 프로파일러(커널 비율)를 바꾸기 전과 같은 조건으로.</li>
+<li>합격선: 64×8·1000×8 에서 C++ 서버가 C# 서버(240만·270만) 이상. 못 미치면 남은 커널 비용을 다시 프로파일러로 쪼갠다.</li>
+<li>시험: 바로 성공 경로·대기 경로 둘 다(작은 송신 버퍼로 대기를 일부러 만든다), 일부 송신, 반복 상한, Start 첫 수신 바로 성공, 끊기·취소.</li>
+<li>바이트 수는 WSARecv·WSASend 의 바이트 수 인자로 받는다(바로 성공일 때 값이 맞는지 구현 때 문서로 확인, 아직 <b>추측</b>).</li>
+</ul>
+</div>
+
+<h2>다른 안(지금은 안 함)</h2>
+<div class="card">
+<ul>
+<li><b>RIO</b>(Registered I/O): 미리 등록한 버퍼로 시스템 호출 자체를 줄이는 Windows 전용 API. 효과는 더 클 수 있지만 버퍼 등록·완료 큐 관리가 크게 바뀐다. 위 변경 뒤에도 차이가 남으면 본다.</li>
+<li>송신만 먼저 바꾸기: 안 된다. skip 설정은 소켓의 모든 I/O 에 걸려, 켜면 바로 성공한 수신의 통지도 오지 않는다(2026-11-29 바로잡음: 처음엔 "송신부터"라고 말했다).</li>
+</ul>
+</div>
+</main>
+</body>
+</html>

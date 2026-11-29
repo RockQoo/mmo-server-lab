@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>개발일지: Network 그룹</title>
+<style>
+:root {
+  --bg: #f7f7f5; --card: #ffffff; --text: #1f2328; --muted: #5d6670; --line: #d8dbe0;
+  --accent: #2f6fde; --accent-soft: #e8f0fd;
+  --cpp: #2f6fde; --cpp-soft: #e8f0fd; --cs: #7a4fd6; --cs-soft: #f0ebfb;
+  --ok: #1f8a4c; --ok-soft: #e7f5ec; --warn: #b54708; --warn-soft: #fdf0e6;
+  --code: #f1f2f4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #16181c; --card: #1e2127; --text: #e6e8eb; --muted: #9aa3ad; --line: #343941;
+    --accent: #6ea2ff; --accent-soft: #1f2b40;
+    --cpp: #6ea2ff; --cpp-soft: #1f2b40; --cs: #b69cf5; --cs-soft: #2a2340;
+    --ok: #5cc98a; --ok-soft: #1b2e23; --warn: #f0a060; --warn-soft: #33251a;
+    --code: #262a30;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #16181c; --card: #1e2127; --text: #e6e8eb; --muted: #9aa3ad; --line: #343941;
+  --accent: #6ea2ff; --accent-soft: #1f2b40;
+  --cpp: #6ea2ff; --cpp-soft: #1f2b40; --cs: #b69cf5; --cs-soft: #2a2340;
+  --ok: #5cc98a; --ok-soft: #1b2e23; --warn: #f0a060; --warn-soft: #33251a;
+  --code: #262a30;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.65 "Pretendard", "Malgun Gothic", system-ui, sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 26px; margin: 0 0 4px; }
+h2 { font-size: 19px; margin: 36px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 16px; margin: 20px 0 8px; }
+.sub { color: var(--muted); margin: 0 0 20px; }
+.muted { color: var(--muted); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin: 12px 0; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
+.tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 99px; margin-right: 6px; }
+.tag.ok { background: var(--ok-soft); color: var(--ok); }
+.tag.warn { background: var(--warn-soft); color: var(--warn); }
+.card.old { border-top: 3px solid var(--warn); }
+.card.new { border-top: 3px solid var(--ok); }
+code { font-family: "Cascadia Code", Consolas, monospace; font-size: 13px; background: var(--code); padding: 1px 5px; border-radius: 4px; }
+pre { background: var(--code); border-radius: 8px; padding: 12px 14px; overflow-x: auto; font-size: 13px; line-height: 1.5; margin: 8px 0; }
+pre code { background: none; padding: 0; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font-size: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+th { background: var(--accent-soft); font-weight: 600; white-space: nowrap; }
+tr:last-child td { border-bottom: none; }
+ul { padding-left: 20px; margin: 6px 0; }
+.diagram { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 12px 0; }
+.diagram svg { width: 100%; height: auto; display: block; }
+.box { fill: var(--card); stroke: var(--line); stroke-width: 1.5; }
+.box.k { fill: var(--warn-soft); stroke: var(--warn); }
+.box.u { fill: var(--accent-soft); stroke: var(--accent); }
+.box.g { fill: var(--ok-soft); stroke: var(--ok); }
+.t { fill: var(--text); font-size: 13px; }
+.s { fill: var(--muted); font-size: 11px; }
+.ar { stroke: var(--muted); stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+.ar.bad { stroke: var(--warn); }
+.ar.good { stroke: var(--ok); }
+</style>
+<body>
+<main>
+<h1>Network 그룹 설계안: 소켓 일은 Network 레인이 맡는다</h1>
+<p class="sub">2026-11-29 · 설계안(아직 만들지 않음) · 배경: <a href="iocp.html">iocp.html</a>(WSASend 를 묶지 않아 느렸다) · 결정 004(패킷 흐름), 005(World 중심)</p>
+
+<h2>용어</h2>
+<div class="table-wrap"><table>
+<tr><th>이름</th><th>뜻</th><th>지금</th></tr>
+<tr><td><code>Lane</code></td><td>큐 하나 + 그 큐를 비우는 스레드 하나(생산자-소비자). 한 레인의 일은 한 번에 하나씩, 넣은 순서대로</td><td>있음</td></tr>
+<tr><td><code>LaneGroup</code></td><td>같은 역할의 레인 묶음 = <b>그룹</b>. 키로 레인 하나를 고른다(같은 키 → 같은 레인 → 순서 보장)</td><td>있음(하나만 씀)</td></tr>
+<tr><td><code>LaneGroupKind</code></td><td>그룹의 종류: <code>Network</code>, <code>Basic</code>, <code>Db</code>, <code>Broadcast</code>, <code>Tick</code>, <code>Timer</code></td><td>새로(2026-11-29 이름 확정)</td></tr>
+<tr><td><code>Processor</code></td><td>그룹의 레인 위에서 메시지를 처리하는 처리기(<code>BasicProcessor</code>, <code>LoginProcessor</code>). 레인은 그룹이 가지고 프로세서는 그 레인을 같이 쓴다</td><td>결정 004 에 이름만</td></tr>
+<tr><td><code>PacketDispatcher</code></td><td>패킷 번호 → (어느 그룹·프로세서, 키를 어디서 꺼내나) 표</td><td>결정 004 에 이름만</td></tr>
+<tr><td><code>IoEngine</code></td><td>완료를 꺼내는 스레드(IOCP). <b>레인이 아니다</b>. 꺼내서 넘기기만 한다</td><td>있음(지금은 처리까지 한다)</td></tr>
+</table></div>
+
+<h2>전체 그림</h2>
+<div class="diagram">
+<svg viewBox="0 0 980 420" role="img" aria-label="IOCP 스레드가 완료를 Network 레인으로 넘기고, Network 레인이 Basic 그룹으로 보내고, Basic 의 Send 는 다시 Network 레인으로 돌아온다">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--muted)"/></marker></defs>
+<rect class="box" x="10" y="160" width="110" height="60" rx="8"/><text class="t" x="65" y="186" text-anchor="middle">클라이언트</text><text class="s" x="65" y="204" text-anchor="middle">소켓</text>
+<rect class="box k" x="160" y="160" width="140" height="60" rx="8"/><text class="t" x="230" y="184" text-anchor="middle">IOCP 스레드</text><text class="s" x="230" y="202" text-anchor="middle">1~2개 · 꺼내서 넘기기만</text>
+<rect class="box u" x="340" y="40" width="270" height="300" rx="10" style="fill:none"/>
+<text class="t" x="475" y="62" text-anchor="middle" style="font-weight:600">Network 그룹 (레인 M개, 키 = 세션)</text>
+<rect class="box u" x="360" y="80" width="230" height="70" rx="8"/><text class="t" x="475" y="104" text-anchor="middle">받기 완료 처리</text><text class="s" x="475" y="122" text-anchor="middle">패킷 자르기 → PacketDispatcher</text><text class="s" x="475" y="138" text-anchor="middle">→ 해당 그룹으로 넘김, 다음 WSARecv</text>
+<rect class="box u" x="360" y="170" width="230" height="70" rx="8"/><text class="t" x="475" y="194" text-anchor="middle">Send 요청 처리</text><text class="s" x="475" y="212" text-anchor="middle">세션 송신 버퍼에 모으기</text><text class="s" x="475" y="228" text-anchor="middle">(잠금 없음: 이 세션은 이 레인만)</text>
+<rect class="box g" x="360" y="260" width="230" height="60" rx="8"/><text class="t" x="475" y="284" text-anchor="middle">레인 묶음 끝: WSASend</text><text class="s" x="475" y="302" text-anchor="middle">세션마다 한 번(모아 보내기)</text>
+<rect class="box" x="660" y="40" width="300" height="130" rx="10" style="fill:none"/>
+<text class="t" x="810" y="62" text-anchor="middle" style="font-weight:600">Basic 그룹 (레인 K개, 키 = 주인)</text>
+<rect class="box" x="680" y="76" width="125" height="40" rx="6"/><text class="s" x="742" y="100" text-anchor="middle">LoginProcessor</text>
+<rect class="box" x="815" y="76" width="125" height="40" rx="6"/><text class="s" x="877" y="100" text-anchor="middle">BasicProcessor …</text>
+<text class="s" x="810" y="144" text-anchor="middle">게임 로직 → session-&gt;Send(packet)</text>
+<rect class="box" x="660" y="200" width="140" height="50" rx="8"/><text class="t" x="730" y="222" text-anchor="middle">Db 그룹</text><text class="s" x="730" y="240" text-anchor="middle">블로킹 허용</text>
+<rect class="box" x="820" y="200" width="140" height="50" rx="8"/><text class="t" x="890" y="222" text-anchor="middle">Timer 그룹</text><text class="s" x="890" y="240" text-anchor="middle">만기만, 일은 되돌림</text>
+<rect class="box" x="660" y="270" width="300" height="50" rx="8"/><text class="t" x="810" y="292" text-anchor="middle">Broadcast 그룹 (Gateway·Zone 때)</text><text class="s" x="810" y="310" text-anchor="middle">한 패킷을 여러 세션에(팬아웃)만</text>
+<path class="ar" d="M120,190 L158,190"/>
+<path class="ar" d="M300,180 L358,115"/><path class="ar" d="M300,200 L358,205"/>
+<path class="ar" d="M590,110 L678,96"/>
+<path class="ar good" d="M742,116 L742,150 L600,205"/>
+<path class="ar" d="M475,240 L475,258"/>
+<path class="ar good" d="M360,290 L230,290 L230,222"/>
+<path class="ar" d="M230,222 L230,240" style="display:none"/>
+<text class="s" x="240" y="310">WSASend → 커널 → 클라이언트</text>
+<text class="s" x="20" y="370">① 받기: 커널 → IOCP 스레드(꺼내기) → 그 세션의 Network 레인(자르기·Dispatcher) → Basic 레인(로직)</text>
+<text class="s" x="20" y="392">② 보내기: Basic 레인의 session-&gt;Send → 그 세션의 Network 레인(모으기) → 레인 묶음 끝에 WSASend 한 번</text>
+<text class="s" x="20" y="412">보내기 완료·받기 완료 모두 IOCP 스레드가 꺼내 같은 Network 레인으로 넘긴다 → 한 세션의 소켓 일은 언제나 한 레인에서만</text>
+</svg>
+</div>
+
+<h2>패킷 하나의 순서(로그인 패킷에 에코로 답한다고 가정)</h2>
+<div class="diagram">
+<svg viewBox="0 0 980 380" role="img" aria-label="커널, IOCP 스레드, Network 레인, Basic 레인 사이의 순서도">
+<text class="t" x="100" y="24" text-anchor="middle" style="font-weight:600">커널</text>
+<text class="t" x="330" y="24" text-anchor="middle" style="font-weight:600">IOCP 스레드</text>
+<text class="t" x="590" y="24" text-anchor="middle" style="font-weight:600">Network 레인 (세션 S)</text>
+<text class="t" x="850" y="24" text-anchor="middle" style="font-weight:600">Basic 레인 (주인 P)</text>
+<path d="M100,34 L100,370 M330,34 L330,370 M590,34 L590,370 M850,34 L850,370" style="stroke:var(--line);stroke-width:1.5;stroke-dasharray:4 4"/>
+<path class="ar" d="M100,60 L328,60"/><text class="s" x="110" y="54">1 받기 완료(패킷 8개 바이트)</text>
+<path class="ar" d="M330,90 L588,90"/><text class="s" x="340" y="84">2 완료를 S 의 레인에 넣기</text>
+<text class="s" x="600" y="120">3 자르기 8개 · Dispatcher 표</text>
+<path class="ar" d="M590,140 L848,140"/><text class="s" x="600" y="134">4 Basic 에 묶어 넣기(Lane 별 한 번)</text>
+<text class="s" x="600" y="164">5 다음 WSARecv 걸기</text>
+<text class="s" x="680" y="194">6 OnLogin × 8 → session-&gt;Send × 8</text>
+<path class="ar good" d="M850,220 L592,220"/><text class="s" x="610" y="214">7 Send 요청 8개를 S 의 레인에(묶어서)</text>
+<text class="s" x="600" y="250">8 송신 버퍼에 모으기(잠금 없음)</text>
+<text class="s" x="600" y="272">9 레인 묶음 끝</text>
+<path class="ar good" d="M590,292 L102,292"/><text class="s" x="300" y="286">10 WSASend 한 번(8개)</text>
+<path class="ar" d="M100,322 L328,322"/><text class="s" x="110" y="316">11 보내기 완료</text>
+<path class="ar" d="M330,350 L588,350"/><text class="s" x="340" y="344">12 S 의 레인에 넣기 → 남은 것 있으면 이어서</text>
+</svg>
+</div>
+
+<div class="card">
+<p><b>비동기 I/O 와 처리 넘기기는 다르다.</b> 지금 C++ 도 I/O 는 비동기다(WSARecv·WSASend 를 걸어 두고 IOCP 가 완료를 알려 준다). 하지만 <b>처리</b>(OnPacket 의 로직과 응답 Send)는 완료를 꺼낸 IOCP 스레드가 그 자리에서 했다. 결정 004 의 "IOCP → Lane"(처리를 다른 스레드로 넘기기)은 Dispatcher·Lane 연결을 아직 만들지 않아 빠져 있었고, 에코 도구도 OnPacket 안에서 바로 Send 했다(실제 구조가 아님을 처음부터 밝혔어야 했다). 이 설계안이 그 빠진 단계를 넣는다.</p>
+</div>
+
+<h2>지금과 무엇이 다른가</h2>
+<div class="table-wrap"><table>
+<tr><th></th><th>지금</th><th>설계안</th></tr>
+<tr><td>IOCP 스레드</td><td>8개. 받기 처리·OnPacket·Send·WSASend 까지 직접</td><td>1~2개. 완료를 꺼내 세션의 Network 레인으로 넘기기만(.NET 도 poller 2개가 작업 스레드로 넘긴다)</td></tr>
+<tr><td>한 세션의 소켓 일</td><td>여러 IOCP 스레드가 나눠 한다. 송신 버퍼는 잠금(<code>_sendMutex</code>)</td><td>언제나 그 세션의 Network 레인 하나. <b>잠금 없음</b></td></tr>
+<tr><td>게임 로직이 도는 곳</td><td>(에코 도구) IOCP 스레드의 OnPacket 안</td><td>Basic 레인. 로직 스레드는 WSASend 를 하지 않는다(커널에 들어가지 않는다)</td></tr>
+<tr><td>보내기</td><td>첫 Send 가 즉시 WSASend → 묶음은 완료 통지를 기다리는 틈에 우연히</td><td>Network 레인 묶음 끝에 세션마다 한 번(의도한 모아 보내기)</td></tr>
+<tr><td>Broadcast</td><td>없음</td><td>팬아웃 전용 그룹(Gateway·Zone 때). 한 세션 보내기는 Network</td></tr>
+</table></div>
+
+<h2>바뀌지 않는 것</h2>
+<div class="card">
+<ul>
+<li>서버·게임 코드가 쓰는 공개 API: <code>IoEngine</code>, <code>Listener</code>, <code>Session</code>(<code>Send</code>, <code>Disconnect</code>, 받은 패킷 콜백). Network 그룹은 <code>Core/Network</code> 안의 구현이다.</li>
+<li>한 세션의 패킷은 받은 순서대로, 한 주인의 메시지는 같은 Basic 레인에서 순서대로(결정 003).</li>
+<li>결정 004: 자르기·검사는 게임 로직 밖(이제 IOCP 스레드가 아니라 Network 레인), 수신 하나의 패킷을 레인별로 묶어 넣기, 다음 수신 전에 내보내기.</li>
+</ul>
+</div>
+
+<h2>IOCP → epoll 로 바꿀 때</h2>
+<div class="table-wrap"><table>
+<tr><th>자리</th><th>IOCP(완료형, Proactor)</th><th>epoll(준비형, Reactor)</th></tr>
+<tr><td>꺼내는 스레드</td><td><code>GetQueuedCompletionStatusEx</code> → 완료를 레인으로</td><td><code>epoll_wait</code> → "읽을 수 있음/쓸 수 있음"을 레인으로</td></tr>
+<tr><td>Network 레인: 받기</td><td>이미 받은 바이트를 자른다, 다음 WSARecv</td><td><code>recv()</code> 를 EAGAIN 까지 불러 받고 자른다</td></tr>
+<tr><td>Network 레인: 보내기</td><td>묶음 끝에 WSASend</td><td>묶음 끝에 <code>send()</code>, 다 못 보내면 EPOLLOUT 을 걸고 기다림</td></tr>
+<tr><td>그룹·Dispatcher·Basic·게임 코드</td><td colspan="2">같다. 바뀌는 곳은 <code>Core/Network</code> 안의 꺼내기와 읽기·쓰기 몇 줄뿐</td></tr>
+</table></div>
+
+<h2>비용과 재는 법</h2>
+<div class="table-wrap"><table>
+<tr><th>얻는 것</th><th>잃는 것·확인할 것</th></tr>
+<tr><td>WSASend 가 세션마다 묶음 한 번(에코 실험: WSASend 1번에 8개일 때 C# 기본보다 빨랐다)</td><td>받기 완료마다 IOCP → Network 레인으로 한 번 건넌다(큐 + 깨우기). IOCP 스레드가 여러 완료를 한 번에 넘겨 나눠 낸다(<b>추측</b>, 잰다)</td></tr>
+<tr><td>송신 버퍼 잠금이 없어진다, 세션 상태가 한 스레드라 단순</td><td>한 세션이 바쁘면 그 Network 레인이 몰린다(세션 키 해시로 퍼뜨림)</td></tr>
+<tr><td>로직 스레드가 커널에 안 들어가 로직 지연이 고르다</td><td>Send 가 Basic → Network 로 한 번 건넌다(묶어서 넘겨 나눠 낸다)</td></tr>
+<tr><td>epoll 로 옮기기 쉽다</td><td>스레드 수: IOCP + Network + Basic + Db + Timer 가 코어 수(8)를 넘지 않게. 예: IOCP 1, Network 2, Basic 4, Timer 1(Db 는 블로킹이라 따로) — <b>추측</b>, 봇·벤치로 정한다</td></tr>
+</table></div>
+<div class="card">
+<p><b>벤치</b>: 같은 에코를 "IOCP → Network 레인 → Basic 레인(에코 처리) → Send → Network 레인 → WSASend" 모양으로 C++·C# 둘 다. C# 은 IOCP 스레드가 없으니 세션 수신 루프(세션마다 순서대로)를 Network 로, C# <code>Lane</code>(Channel)을 Basic 으로 맞춘다. 지금 방식(IOCP 스레드에서 바로)과 나란히 잰다.</p>
+<p><b>정할 것</b>: ① Network 레인 수와 IOCP 스레드 수(벤치로) ② Session 수명(A안 shared_ptr / C안 핸들): 한 세션을 한 레인이 맡으면 C안 핸들이 더 잘 맞을 수 있다(<b>추측</b>, A·C 결정 때 같이 본다) ③ PacketDispatcher 는 Network 레인에서 돈다(결정 004 의 "IOCP 스레드에서"를 바꾼다).</p>
+</div>
+</main>
+</body>
+</html>
