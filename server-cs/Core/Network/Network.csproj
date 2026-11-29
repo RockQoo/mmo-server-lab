@@ -6,6 +6,11 @@
     <AssemblyName>Network</AssemblyName>
   </PropertyGroup>
 
+  <!-- PacketDispatcher 가 LaneGroup 에 넘긴다 -->
+  <ItemGroup>
+    <ProjectReference Include="..\Messaging\Messaging.csproj" />
+  </ItemGroup>
+
   <!-- 테스트는 같은 폴더 아래 Tests/에 따로 프로젝트로 있다. 이 프로젝트에 섞여 컴파일되지 않게 뺀다. -->
   <ItemGroup>
     <Compile Remove="Tests\**" />

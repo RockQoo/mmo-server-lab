@@ -44,6 +44,8 @@ public sealed class Session
 {
     public const int DefaultMaxSendQueueBytes = 256 * 1024; // 패킷 최대(64KB)의 4배
 
+    private static long s_nextId; // Id 를 매긴다
+
     private readonly ISessionEvents _events;
     private readonly PacketFramer _framer;
     private readonly Socket _socket;
@@ -79,6 +81,10 @@ public sealed class Session
         _ = session.SendLoop();
         return session;
     }
+
+    // 세션 번호. 프로세스 안에서 1 부터 차례로 매기고 다시 쓰지 않는다. 같은 세션의 일을 같은 Lane 으로 보내는 키, 로그에 쓴다.
+    // C++ Session::Id 와 같다(C# 은 LaneGroup.LaneFor 가 long 을 받아 long).
+    public long Id { get; } = Interlocked.Increment(ref s_nextId);
 
     public bool IsConnected => Volatile.Read(ref _disconnecting) == 0;
 
