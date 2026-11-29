@@ -18,7 +18,7 @@ public sealed class LaneGroupSet : IAsyncDisposable
     public LaneGroup Add(LaneGroupKind kind, int laneCount)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (kind == LaneGroupKind.None || (int)kind >= _groups.Length)
+        if (kind == LaneGroupKind.None || !IsInRange(kind))
         {
             throw new ArgumentOutOfRangeException(nameof(kind), kind, "LaneGroupSet.Add needs a real kind");
         }
@@ -32,7 +32,7 @@ public sealed class LaneGroupSet : IAsyncDisposable
     }
 
     // 만든 그룹. 없으면 null(만들지 않은 종류를 쓰는 서버도 있다).
-    public LaneGroup? Find(LaneGroupKind kind) => (int)kind < _groups.Length ? _groups[(int)kind] : null;
+    public LaneGroup? Find(LaneGroupKind kind) => IsInRange(kind) ? _groups[(int)kind] : null;
 
     // 만든 그룹. 없으면 KeyNotFoundException(서버가 만든다고 정한 종류를 꺼낼 때).
     public LaneGroup Get(LaneGroupKind kind) =>
@@ -50,4 +50,7 @@ public sealed class LaneGroupSet : IAsyncDisposable
             }
         }
     }
+
+    // 정의되지 않은 값((LaneGroupKind)(-1) 같은)도 막는다. uint 로 바꾸면 음수는 아주 큰 수가 되어 한 번에 걸러진다.
+    private bool IsInRange(LaneGroupKind kind) => (uint)kind < (uint)_groups.Length;
 }

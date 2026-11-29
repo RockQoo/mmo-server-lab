@@ -70,12 +70,16 @@ public class LaneGroupSetTest
         Assert.False(basic[0].TryPost(() => { }));
     }
 
-    // 잘못 쓰기: None, 같은 종류 두 번, 멈춘 뒤 Add.
+    // 잘못 쓰기: None, 정의되지 않은 값(Codex 리뷰 R1), 같은 종류 두 번, 멈춘 뒤 Add.
     [Fact]
     public async Task AddRejectsMisuse()
     {
         var groups = new LaneGroupSet();
         Assert.Throws<ArgumentOutOfRangeException>(() => groups.Add(LaneGroupKind.None, 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => groups.Add((LaneGroupKind)(-1), 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => groups.Add((LaneGroupKind)99, 1));
+        Assert.Null(groups.Find((LaneGroupKind)(-1)));
+        Assert.Throws<KeyNotFoundException>(() => groups.Get((LaneGroupKind)(-1)));
         groups.Add(LaneGroupKind.Db, 1);
         Assert.Throws<ArgumentException>(() => groups.Add(LaneGroupKind.Db, 1));
         await groups.DisposeAsync();
