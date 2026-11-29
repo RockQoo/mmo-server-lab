@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -70,6 +71,10 @@ namespace
 
         void OnPacket(Session& session, const PacketHeader header, const std::span<const std::byte> body) override
         {
+            if (onPacket)
+            {
+                onPacket(session);
+            }
             if (network != nullptr && !InNetworkLane())
             {
                 outsideLane.store(true, std::memory_order_relaxed);
@@ -115,8 +120,9 @@ namespace
             return false;
         }
 
-        Messaging::LaneGroup* network{}; // Server 가 채운다
-        std::atomic<bool> outsideLane{}; // OnPacket 이 Network Lane 밖에서 불린 적이 있다
+        std::function<void(Session&)> onPacket; // 시험마다 OnPacket 맨 앞에서 할 일(없으면 안 함)
+        Messaging::LaneGroup* network{};        // Server 가 채운다
+        std::atomic<bool> outsideLane{};        // OnPacket 이 Network Lane 밖에서 불린 적이 있다
         std::mutex mutex;
         std::vector<Received> packets;
         std::vector<DisconnectReason> reasons;
@@ -563,4 +569,34 @@ TEST(Session, SendFromOutsideLaneIsBoundedWhileLaneBusy)
     ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
     const std::scoped_lock lock{server.events.mutex};
     EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::SendOverflow});
+}
+
+// Lane 밖의 Send(A)가 돌아온 뒤 Lane 안에서 부른 Send(B)는 A 뒤에 나간다(Codex 리뷰 R2). OnPacket(Lane 안)이 기다리는
+// 동안 A 를 보내고, 그다음 OnPacket 이 B 를 보낸다. B 를 바로 쌓으면 아직 Lane 에 넘겨진 채인 A 를 앞지른다.
+TEST(Session, SendInsideLaneDoesNotOvertakeEarlierOutsideSend)
+{
+    Server server;
+    const auto a = Packet(0x0201, Body({1}));
+    const auto b = Packet(0x0202, Body({2}));
+    std::promise<void> entered;
+    std::promise<void> go;
+    const auto goFuture = go.get_future().share();
+    server.events.onPacket = [&entered, goFuture, &b](Session& session)
+    {
+        entered.set_value();
+        goFuture.wait();
+        EXPECT_TRUE(session.Send(b));
+    };
+    const auto client = Connect(server.listener->Port());
+    ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 1; }));
+    Send(client, Packet(0x0101, {}));
+    entered.get_future().wait();
+    {
+        const auto session = server.SessionAt(0);
+        EXPECT_TRUE(session->Send(a)); // 테스트 스레드(Lane 밖). Lane 은 OnPacket 에 잡혀 있다
+    }
+    go.set_value();
+    auto expected = a;
+    expected.insert(expected.end(), b.begin(), b.end());
+    EXPECT_EQ(RecvExactly(client, expected.size()), expected);
 }

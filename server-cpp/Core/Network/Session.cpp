@@ -94,15 +94,29 @@ namespace Network
         {
             return false;
         }
-        if (_lane.IsInLane())
+        // 보통 길: OnPacket 안(같은 Lane)에서 답을 보내고, 앞서 Lane 에 넘긴 Send 가 없다 → 바로 쌓는다.
+        // 앞선 것이 있으면 바로 쌓으면 그것을 앞지른다. 같이 Lane 에 넘겨 뒤에 줄을 세운다.
+        if (_lane.IsInLane() && _sendsInFlight.load(std::memory_order_acquire) == 0)
         {
-            Enqueue(packet); // 보통 길: OnPacket 안(같은 Lane)에서 답을 보낸다
+            Enqueue(packet);
             return true;
         }
-        // Lane 밖(다른 그룹, 다른 스레드): 패킷을 복사해 Lane 에 넘긴다. 보내기 버퍼는 Lane 만 만진다.
-        if (!_lane.Post([self = shared_from_this(), copy = std::vector<std::byte>(packet.begin(), packet.end())]
-                        { self->Enqueue(copy); }))
+        return PostEnqueue(packet);
+    }
+
+    // 보내기 버퍼는 Lane 만 만진다. 패킷을 복사해 Lane 에 넘긴다. 세는 것은 넘기기 전에 해야, 이 Send 가 돌아온 뒤
+    // 부른 Lane 안의 Send 가 반드시 0 이 아닌 값을 본다.
+    bool Session::PostEnqueue(const std::span<const std::byte> packet)
+    {
+        _sendsInFlight.fetch_add(1, std::memory_order_acq_rel);
+        if (!_lane.Post(
+                [self = shared_from_this(), copy = std::vector<std::byte>(packet.begin(), packet.end())]
+                {
+                    self->Enqueue(copy);
+                    self->_sendsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+                }))
         {
+            _sendsInFlight.fetch_sub(1, std::memory_order_acq_rel);
             _queuedBytes.fetch_sub(packet.size(), std::memory_order_relaxed);
             return false;
         }
