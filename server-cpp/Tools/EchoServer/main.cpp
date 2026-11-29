@@ -8,7 +8,8 @@
 // 보내기는 세션의 Network Lane(--lanes 개, 키 = 접속 순번)에서 돈다. C안은 아직 IOCP 스레드에서 다 한다.
 //   --mode basic(기본): 설계대로. Network Lane 은 전달만 하고 PacketDispatcher 가 Basic 그룹(--basic 개, 키 = 세션
 //   Id)에
-//                       넘긴다. Basic Lane 이 답을 만들어 Send(move) → Network Lane 이 모아 WSASend. 끊김 정리도 Basic.
+//                       넘긴다. Basic Lane 이 답을 만들어 Send(송신 버퍼에 적재) → Network Lane 이 모아 WSASend. 끊김
+//                       정리도 Basic.
 //   --mode direct:      비교용. OnPacket(Network Lane) 안에서 바로 답한다.
 
 #include <array>
@@ -128,15 +129,14 @@ namespace
 
     constexpr uint16_t EchoPacketId{0x0101}; // EchoClient(C++·C#)가 보내는 번호
 
-    // basic 모드의 에코 처리 함수(Basic Lane). 답을 새로 만들어 넘긴다(만든 쪽은 더 쓰지 않으므로 move: 복사 없이 Lane
-    // 에).
+    // basic 모드의 에코 처리 함수(Basic Lane). 답을 만들어 Send 한다(송신 버퍼에 적재, 송신은 Network Lane).
     void EchoOnBasic(Network::Session& session, const Network::PacketHeader header,
                      const std::span<const std::byte> body)
     {
         auto reply = std::vector<std::byte>(header.size);
         Network::WritePacketHeader(std::span{reply}.first<Network::PacketHeaderSize>(), header);
         std::memcpy(reply.data() + Network::PacketHeaderSize, body.data(), body.size());
-        (void)session.Send(std::move(reply));
+        (void)session.Send(reply);
     }
 
     // A안: Session(shared_ptr). 걸어 둔 I/O 가 세션을 살려 두므로 서버는 쥐지 않는다.

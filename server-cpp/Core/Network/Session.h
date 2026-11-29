@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <vector>
@@ -30,13 +31,14 @@
 //     session->Disconnect();   // 어느 스레드에서든. 끊김은 OnDisconnected 로 알린다
 //
 // 스레드(Network 그룹, docs/journal/network-group.html): IOCP 스레드는 완료를 꺼내 세션의 Network Lane 에 넘기기만
-// 한다. 받은 바이트 자르기, OnPacket, 보내기 버퍼, WSASend 는 모두 그 Lane 에서 돈다. 그래서 보내기 버퍼에 락이 없다.
+// 한다. 받은 바이트 자르기, OnPacket, WSASend 는 모두 그 Lane 에서 돈다.
 //
-// 송신(묶음 끝 보내기): Lane 안에서 부른 Send 는 보내기 버퍼에 쌓기만 하고, 처음 한 번만 Flush 일을 Lane 에 하나 더
-// 넣는다. Flush 는 지금 묶음의 다른 일(다른 수신 완료의 OnPacket 들) 뒤에 돌아 쌓인 것을 WSASend 한 번에 보낸다.
-// WSASend 는 한 번에 하나만 걸고, 그것이 끝나면 그사이 쌓인 것을 한 번에 보낸다(보낸 순서 = 도착 순서).
-// Lane 밖에서 부른 Send 는 패킷을 복사해 Lane 에 넘긴다. 그것이 아직 Lane 에서 처리되지 않았으면 Lane 안의 Send 도
-// 그 뒤에 줄을 선다(먼저 돌아온 Send 가 먼저 나간다). 상대가 받지 않아 쌓인 양이 상한을 넘으면 SendOverflow 로 끊는다.
+// 송신(적재는 누구나, 송신은 Network Lane): Send 는 어느 그룹(Basic·Tick·Network …)에서 불러도 잠금을 걸고 송신
+// 버퍼에 적재만 한다. 걸린 송신도 Flush 도 없을 때 처음 한 번만 Flush 일을 세션의 Network Lane 에 넣는다. Flush 는
+// 그 묶음 뒤에 돌아 쌓인 것을 WSASend 한 번에 보낸다. WSASend 는 한 번에 하나만 걸고, 그것이 끝나면 그사이 쌓인
+// 것을 한 번에 보낸다(잠금 안에서 적재하므로 부른 순서 = 도착 순서). 상대가 받지 않아 쌓인 양이 상한을 넘으면
+// SendOverflow 로 끊는다. C# 의 송신 Pipe + 송신 루프와 같은 모양(docs/journal/network-group.html, B안).
+// 나중에 Broadcast 는 한 번 직렬화한 공유 버퍼의 참조를 적재한다(복사 없음, WSABUF 여러 개로 한 번에 보냄).
 //
 // 규칙
 //   - OnPacket·OnDisconnected 는 세션의 Network Lane 에서 돈다. 한 세션의 이벤트는 한 번에 하나씩, 받은 순서대로다.
@@ -122,14 +124,10 @@ namespace Network
         // 어느 스레드에서든(OnPacket 안에서도) 불러도 되고 두 번 불러도 된다.
         void Disconnect() noexcept;
 
-        // 완성 패킷(머리 포함, 머리의 크기 = packet.size())을 보내기 버퍼에 복사한다. 어느 스레드에서든(OnPacket
-        // 안에서도) 불러도 된다. 끊겼거나 끊기는 중이면 false(보내지 않는다). 쌓인 양(Lane 으로 가는 중인 복사본 +
-        // 보내기 버퍼)이 상한을 넘으면 SendOverflow 로 끊고 false. 어느 스레드에서 불러도 복사하기 전에 검사한다.
+        // 완성 패킷(머리 포함, 머리의 크기 = packet.size())을 송신 버퍼에 복사해 적재한다. 어느 스레드에서든(OnPacket
+        // 안에서도) 불러도 된다. 끊겼거나 끊기는 중이면 false(보내지 않는다). 쌓인 양이 상한을 넘으면 SendOverflow 로
+        // 끊고 false.
         bool Send(std::span<const std::byte> packet);
-
-        // 위와 같되 만든 패킷을 넘겨받는다. Lane 밖(Basic 등)에서 부르면 복사 없이 그대로 Lane 에 옮긴다(만든 쪽은 더
-        // 쓰지 않으므로). Lane 안이면 위 Send 와 같다.
-        bool Send(std::vector<std::byte>&& packet);
 
         // 세션 번호. 프로세스 안에서 1 부터 차례로 매기고 다시 쓰지 않는다. 같은 세션의 일을 같은 Lane 으로 보내는 키,
         // 로그에 쓴다. 0 은 쓰지 않는다(없음).
@@ -160,12 +158,8 @@ namespace Network
         void HandleRecv(uint32_t bytes, uint32_t error);                            // Lane
         void Finish(DisconnectReason reason, uint32_t osError);
 
-        bool Reserve(std::size_t bytes);                 // 쌓인 양에 bytes 를 더한다. 상한을 넘으면 끊고 false
-        void Enqueue(std::span<const std::byte> packet); // Lane: 자리를 잡아 둔 패킷을 쌓고 Flush 를 한 번 넣는다
-        bool PostEnqueue(std::vector<std::byte> packet); // Lane 에 넘긴다(Lane 밖, 또는 앞선 것이 있을 때)
-        bool CanEnqueueHere() const noexcept;            // 지금 이 스레드에서 바로 쌓아도 되나
-        void Flush();                                    // Lane: 걸린 송신이 없으면 쌓인 것을 보낸다
-        void PostSend();                                 // Lane: _sending[_sendOffset..] 을 보낸다
+        void Flush();    // Lane: 걸린 송신이 없으면 쌓인 것을 보낸다
+        void PostSend(); // Lane: _sending[_sendOffset..] 을 보낸다
         static void OnSend(IoOperation& operation, uint32_t bytes, uint32_t error); // IOCP 스레드: Lane 에 넘김
         void HandleSend(uint32_t bytes, uint32_t error);                            // Lane
 
@@ -181,18 +175,14 @@ namespace Network
         // 처음 끊은 쪽의 이유(None = 아직 없음)와 OS 오류를 한 값에 담는다(둘을 따로 쓰면 그 사이에 읽힐 수 있다)
         std::atomic<uint64_t> _closeCause{0};
 
-        // 송신. 아래는 모두 Lane 만 만진다(락 없음).
-        std::vector<std::byte> _sendQueue; // Send 가 쌓는 곳
+        // 송신. _sendMutex 가 _sendQueue·_sendPosted·_flushPosted 를 지킨다(적재는 누구나). _sending·_sendOffset 은
+        // Network Lane 만 만진다(걸린 송신은 하나뿐).
+        std::mutex _sendMutex;
+        std::vector<std::byte> _sendQueue; // Send 가 적재하는 곳
         std::vector<std::byte> _sending;   // 보내는 중인 것(완료되면 _sendQueue 와 바꾼다. 용량은 남아 재할당 없음)
         std::size_t _sendOffset{};         // _sending 에서 이미 보낸 바이트(일부만 보내고 완료된 경우)
         bool _sendPosted{};                // WSASend 가 걸려 있다(완료를 Lane 에서 처리할 때까지)
         bool _flushPosted{};               // Flush 일을 Lane 에 넣었고 아직 돌지 않았다
-        // Lane 으로 가는 중인 복사본 + _sendQueue 의 바이트(Codex 리뷰 R1). Send 가 복사 전에 더하고, _sendQueue 를
-        // _sending 으로 넘길 때 뺀다. 어느 스레드의 Send 든 같은 상한을 본다.
-        std::atomic<std::size_t> _queuedBytes{};
-        // Lane 에 넘겼지만 아직 쌓지 않은 Send 수(Codex 리뷰 R2). 0 이 아니면 Lane 안의 Send 도 Lane 에 넘겨 순서를
-        // 지킨다.
-        std::atomic<uint32_t> _sendsInFlight{};
         std::size_t _maxPendingRecvBytes;
         std::atomic<std::size_t>
             _pendingRecvBytes{}; // PacketDispatcher 가 넘겼지만 아직 처리되지 않은 바이트(Codex 리뷰)

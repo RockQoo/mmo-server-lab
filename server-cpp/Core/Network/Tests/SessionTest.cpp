@@ -540,8 +540,8 @@ TEST(Session, SlowReceiverOverflowDisconnects)
     EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::SendOverflow});
 }
 
-// Lane 이 바빠 Lane 밖의 Send 가 복사본을 쌓기만 해도, 상한(쌓인 양)에서 멈추고 SendOverflow 로 끊긴다(Codex 리뷰 R1).
-// 두 Lane 을 모두 막아 두고 보낸다. 막지 않은 것처럼 계속 true 면 복사본이 끝없이 쌓인다.
+// Lane 이 바빠 Flush 가 돌지 못해도, Lane 밖의 Send 는 송신 버퍼에 쌓이다 상한에서 SendOverflow 로 끊긴다(Codex 리뷰
+// R1). 두 Lane 을 모두 막아 두고 보낸다. 막지 않은 것처럼 계속 true 면 끝없이 쌓인다.
 TEST(Session, SendFromOutsideLaneIsBoundedWhileLaneBusy)
 {
     constexpr auto Limit = std::size_t{64} * 1024;
@@ -571,8 +571,8 @@ TEST(Session, SendFromOutsideLaneIsBoundedWhileLaneBusy)
     EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::SendOverflow});
 }
 
-// Lane 밖의 Send(A)가 돌아온 뒤 Lane 안에서 부른 Send(B)는 A 뒤에 나간다(Codex 리뷰 R2). OnPacket(Lane 안)이 기다리는
-// 동안 A 를 보내고, 그다음 OnPacket 이 B 를 보낸다. B 를 바로 쌓으면 아직 Lane 에 넘겨진 채인 A 를 앞지른다.
+// Lane 밖의 Send(A)가 돌아온 뒤 Lane 안에서 부른 Send(B)는 A 뒤에 나간다(Codex 리뷰 R2). 지금은 둘 다 잠금 안에서
+// 적재해 부른 순서대로다(예전에는 A 를 Lane 에 넘겨, 바로 쌓은 B 가 앞지를 수 있었다).
 TEST(Session, SendInsideLaneDoesNotOvertakeEarlierOutsideSend)
 {
     Server server;
@@ -601,8 +601,8 @@ TEST(Session, SendInsideLaneDoesNotOvertakeEarlierOutsideSend)
     EXPECT_EQ(RecvExactly(client, expected.size()), expected);
 }
 
-// 만든 패킷을 넘기는 Send(move)와 복사하는 Send 를 Lane 밖에서 섞어 불러도 부른 순서대로 도착한다.
-TEST(Session, MovedAndCopiedSendsFromOutsideLaneKeepOrder)
+// Lane 밖(다른 그룹)에서 부른 Send 는 송신 버퍼에 바로 적재되고, 부른 순서대로 도착한다.
+TEST(Session, SendsFromOutsideLaneKeepOrder)
 {
     Server server;
     const auto client = Connect(server.listener->Port());
@@ -614,14 +614,7 @@ TEST(Session, MovedAndCopiedSendsFromOutsideLaneKeepOrder)
         {
             auto packet = Packet(static_cast<uint16_t>(0x0100 + i), Body({static_cast<uint8_t>(i)}));
             expected.insert(expected.end(), packet.begin(), packet.end());
-            if (i % 2 == 0)
-            {
-                EXPECT_TRUE(session->Send(std::move(packet)));
-            }
-            else
-            {
-                EXPECT_TRUE(session->Send(std::span<const std::byte>{packet}));
-            }
+            EXPECT_TRUE(session->Send(packet));
         }
     }
     EXPECT_EQ(RecvExactly(client, expected.size()), expected);

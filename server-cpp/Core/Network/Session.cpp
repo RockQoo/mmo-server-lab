@@ -111,101 +111,53 @@ namespace Network
         ASSERT(packet.size() >= PacketHeaderSize &&
                    ReadPacketHeader(packet.first<PacketHeaderSize>()).size == packet.size(),
                "Send 는 머리까지 쓴 완성 패킷을 받는다(머리의 크기 = packet.size())");
-        if (!IsConnected() || !Reserve(packet.size()))
+        auto overflow = false;
+        auto needFlush = false;
         {
-            return false;
+            const std::scoped_lock lock{_sendMutex};
+            if (!IsConnected())
+            {
+                return false;
+            }
+            if (_sendQueue.size() + packet.size() > _maxSendQueueBytes)
+            {
+                overflow = true;
+            }
+            else
+            {
+                _sendQueue.insert(_sendQueue.end(), packet.begin(), packet.end());
+                // 걸린 송신이 있으면 그 완료가 그사이 쌓인 것을 보낸다. Flush 가 이미 들어가 있으면 그것이 보낸다.
+                // 둘 다 없을 때만 Flush 를 하나 넣는다(묶음마다 한 번, 패킷마다가 아니다).
+                needFlush = !_sendPosted && !_flushPosted;
+                _flushPosted = _flushPosted || needFlush;
+            }
         }
-        if (CanEnqueueHere())
+        if (overflow)
         {
-            Enqueue(packet);
-            return true;
-        }
-        return PostEnqueue(
-            std::vector<std::byte>(packet.begin(), packet.end())); // 버퍼는 Lane 만 만진다: 복사해 넘긴다
-    }
-
-    bool Session::Send(std::vector<std::byte>&& packet)
-    {
-        ASSERT(packet.size() >= PacketHeaderSize &&
-                   ReadPacketHeader(std::span{packet}.first<PacketHeaderSize>()).size == packet.size(),
-               "Send 는 머리까지 쓴 완성 패킷을 받는다(머리의 크기 = packet.size())");
-        if (!IsConnected() || !Reserve(packet.size()))
-        {
-            return false;
-        }
-        if (CanEnqueueHere())
-        {
-            Enqueue(packet);
-            return true;
-        }
-        return PostEnqueue(std::move(packet)); // 만든 쪽이 더 쓰지 않으므로 복사 없이 옮긴다
-    }
-
-    // 보통 길: OnPacket 안(같은 Lane)에서 답을 보내고, 앞서 Lane 에 넘긴 Send 가 없다 → 바로 쌓는다.
-    // 앞선 것이 있으면 바로 쌓으면 그것을 앞지른다. 그때는 같이 Lane 에 넘겨 뒤에 줄을 세운다.
-    bool Session::CanEnqueueHere() const noexcept
-    {
-        return _lane.IsInLane() && _sendsInFlight.load(std::memory_order_acquire) == 0;
-    }
-
-    // 보내기 버퍼는 Lane 만 만진다. 패킷을 Lane 에 넘긴다. 세는 것은 넘기기 전에 해야, 이 Send 가 돌아온 뒤 부른
-    // Lane 안의 Send 가 반드시 0 이 아닌 값을 본다.
-    bool Session::PostEnqueue(std::vector<std::byte> packet)
-    {
-        const auto bytes = packet.size();
-        _sendsInFlight.fetch_add(1, std::memory_order_acq_rel);
-        if (!_lane.Post(
-                [self = shared_from_this(), owned = std::move(packet)]
-                {
-                    self->Enqueue(owned);
-                    self->_sendsInFlight.fetch_sub(1, std::memory_order_acq_rel);
-                }))
-        {
-            _sendsInFlight.fetch_sub(1, std::memory_order_acq_rel);
-            _queuedBytes.fetch_sub(bytes, std::memory_order_relaxed);
-            return false;
-        }
-        return true;
-    }
-
-    bool Session::Reserve(const std::size_t bytes)
-    {
-        if (_queuedBytes.fetch_add(bytes, std::memory_order_relaxed) + bytes > _maxSendQueueBytes)
-        {
-            _queuedBytes.fetch_sub(bytes, std::memory_order_relaxed);
             Close(DisconnectReason::SendOverflow, 0);
             return false;
         }
+        if (needFlush && !_lane.Post([self = shared_from_this()] { self->Flush(); }))
+        {
+            const std::scoped_lock lock{_sendMutex}; // Lane 이 멈췄다(종료 중). 다음 Send 가 다시 넣을 수 있게
+            _flushPosted = false;
+        }
         return true;
     }
 
-    void Session::Enqueue(const std::span<const std::byte> packet)
-    {
-        DEBUG_ASSERT(_lane.IsInLane(), "보내기 버퍼는 세션의 Lane 에서만 만진다");
-        if (!IsConnected())
-        {
-            _queuedBytes.fetch_sub(packet.size(), std::memory_order_relaxed); // 끊는 중: 버린다
-            return;
-        }
-        _sendQueue.insert(_sendQueue.end(), packet.begin(), packet.end());
-        // 걸린 송신이 있으면 그 완료가 보낸다. 없으면 Flush 를 한 번만 넣는다: 지금 묶음의 다른 일 뒤에 돌아 그사이
-        // 쌓인 것을 같이 보낸다(묶음 끝 보내기).
-        if (!_sendPosted && !_flushPosted)
-        {
-            _flushPosted = _lane.Post([self = shared_from_this()] { self->Flush(); });
-        }
-    }
-
+    // Network Lane. 지금 묶음 뒤에 돌아, 그사이 쌓인 것을 WSASend 한 번에 보낸다.
     void Session::Flush()
     {
-        _flushPosted = false;
-        if (_sendPosted || _sendQueue.empty() || !IsConnected())
         {
-            return;
+            const std::scoped_lock lock{_sendMutex};
+            _flushPosted = false;
+            if (_sendPosted || _sendQueue.empty() || !IsConnected())
+            {
+                return;
+            }
+            _sendPosted = true;
+            std::swap(_sendQueue, _sending); // _sending 은 비어 있었다(걸린 송신이 없으므로)
         }
-        _sendPosted = true;
-        std::swap(_sendQueue, _sending); // _sending 은 비어 있었다(걸린 송신이 없으므로)
-        _queuedBytes.fetch_sub(_sending.size(), std::memory_order_relaxed);
         PostSend();
     }
 
@@ -360,13 +312,15 @@ namespace Network
         }
         _sending.clear();
         _sendOffset = 0;
-        if (_sendQueue.empty())
         {
-            _sendPosted = false;
-            return;
+            const std::scoped_lock lock{_sendMutex};
+            if (_sendQueue.empty())
+            {
+                _sendPosted = false;
+                return;
+            }
+            std::swap(_sendQueue, _sending); // 그사이 쌓인 것을 한 번에
         }
-        std::swap(_sendQueue, _sending); // 그사이 쌓인 것을 한 번에
-        _queuedBytes.fetch_sub(_sending.size(), std::memory_order_relaxed);
         PostSend();
     }
 } // namespace Network
