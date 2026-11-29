@@ -229,8 +229,13 @@ namespace Network
             {
                 // 엔진 스레드가 모두 끝나 남은 완료를 처리할 쪽이 없다(엔진을 먼저 멈춘 경우: 정해진 순서를 어김).
                 // OS 가 아직 칸에 쓸 수 있어 칸 메모리는 일부러 풀지 않는다(종료 때만 생기는 작은 누수).
+                // 소켓은 닫는다(메모리만 남기면 된다). 두 번째 Close 에서는 이미 놓은 빈 칸이다.
                 for (auto& context : _contexts)
                 {
+                    if (context)
+                    {
+                        context->socket.Close();
+                    }
                     context.release(); // NOLINT(bugprone-unused-return-value): 일부러 풀지 않는다(위)
                 }
                 return;
