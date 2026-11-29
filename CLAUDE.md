@@ -112,6 +112,7 @@ powershell -File server-cpp/build.ps1 -Config asan -Test     # debug + AddressSa
 
 - **코드를 조금씩만 쓴다.** 한 번에 클래스나 함수 하나 정도(대략 100~150줄, 파일 1~3개). 목표는 사용자가 코드를 이해하면서 같이 설계하는 것이다.
 - 만들기 전에 무엇을 왜 만드는지, 선택지가 무엇인지 말하고, 고르는 건 가능하면 사용자에게 묻는다. 클래스 이름은 대중적인 후보를 먼저 제안한다.
+- **모듈마다 리뷰하고 push한다(2026-11-29).** 단위(Network 등)는 모듈 여러 개(IocpCore, Listener, Session…)로 만든다. **모듈 하나가 끝나면 그 모듈만 Codex 리뷰 → 동의한 지적 수정 → 다시 리뷰(0건 또는 남은 것이 모두 반대) → 기본 QA → 결과를 보여 주고 사용자 승인 → `origin/master` push.** 단위가 다 끝날 때까지 리뷰를 미루지 않는다(2026-11-29: Network 21커밋을 리뷰 없이 쌓아 사용자가 정정). "push"는 `origin/master`에 올리는 것이고, 올리기 전에 반드시 Codex 리뷰를 받는다. push 승인은 여전히 매번 받는다. 단위 보고서(`docs/units/`)는 단위가 끝날 때 쓴다.
 - 단위 하나의 순서: **C++ 구현 → C# 구현 → 로컬 커밋 → Codex 리뷰 → 동의한 지적 수정(커밋) → 수정 커밋을 다시 리뷰 → … 지적이 0건이 되거나 남은 지적이 모두 반대(`code-review/`에 근거)일 때까지 반복 → `docs/units/` HTML 보고서 → 사용자 확인 → 보고서 커밋 → 다음 단위.** HTML 확인이 멈추는 지점이다.
   - 리뷰 스크립트는 커밋된 변경만 보므로 리뷰 전에 커밋한다(`--base <이전 커밋>`으로 그 단위만).
   - 리뷰마다 C++·C# 변경이 모두 범위에 들어갔는지 파일 목록으로 확인하고, 보고서에 차수별 범위(커밋, 파일 수)와 결과를 적는다.
@@ -142,7 +143,7 @@ powershell -File server-cpp/build.ps1 -Config asan -Test     # debug + AddressSa
 
 ## push 순서
 
-Claude 코드 작성 → Codex 리뷰(`review` 스킬) → 지적 검토(동의한 것 수정, 반대한 것은 `code-review/<날짜>.html`) → 기본 QA(`qa` 스킬, `qa.json`) → 사용자 승인 후 master push.
+모듈 하나 끝 → Codex 리뷰(`review` 스킬, `--base <그 모듈 앞 커밋>`) → 지적 검토(동의한 것 수정, 반대한 것은 `code-review/<날짜>.html`) → 다시 리뷰 → 기본 QA(`qa` 스킬, `qa.json`) → 사용자 승인 후 `origin/master` push. 커밋이 순서대로 쌓여 있으면 그 모듈의 마지막 커밋까지 올린다(`git push origin <커밋>:master`).
 
 - `STATUS.md`, `QA-LOG.md`, `PERF-LOG.md`, `.qa/`, `.review/`, `code-review/`는 로컬 전용(`.gitignore`).
 - 커밋은 단위마다 로컬까지만. GitHub 원격 저장소 설정과 push는 매번 확인받는다.
