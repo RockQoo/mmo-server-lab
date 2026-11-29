@@ -600,3 +600,29 @@ TEST(Session, SendInsideLaneDoesNotOvertakeEarlierOutsideSend)
     expected.insert(expected.end(), b.begin(), b.end());
     EXPECT_EQ(RecvExactly(client, expected.size()), expected);
 }
+
+// 만든 패킷을 넘기는 Send(move)와 복사하는 Send 를 Lane 밖에서 섞어 불러도 부른 순서대로 도착한다.
+TEST(Session, MovedAndCopiedSendsFromOutsideLaneKeepOrder)
+{
+    Server server;
+    const auto client = Connect(server.listener->Port());
+    ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 1; }));
+    auto expected = std::vector<std::byte>{};
+    {
+        const auto session = server.SessionAt(0);
+        for (auto i = int32_t{0}; i < 100; ++i)
+        {
+            auto packet = Packet(static_cast<uint16_t>(0x0100 + i), Body({static_cast<uint8_t>(i)}));
+            expected.insert(expected.end(), packet.begin(), packet.end());
+            if (i % 2 == 0)
+            {
+                EXPECT_TRUE(session->Send(std::move(packet)));
+            }
+            else
+            {
+                EXPECT_TRUE(session->Send(std::span<const std::byte>{packet}));
+            }
+        }
+    }
+    EXPECT_EQ(RecvExactly(client, expected.size()), expected);
+}

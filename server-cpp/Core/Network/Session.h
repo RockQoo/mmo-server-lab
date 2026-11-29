@@ -127,6 +127,10 @@ namespace Network
         // 보내기 버퍼)이 상한을 넘으면 SendOverflow 로 끊고 false. 어느 스레드에서 불러도 복사하기 전에 검사한다.
         bool Send(std::span<const std::byte> packet);
 
+        // 위와 같되 만든 패킷을 넘겨받는다. Lane 밖(Basic 등)에서 부르면 복사 없이 그대로 Lane 에 옮긴다(만든 쪽은 더
+        // 쓰지 않으므로). Lane 안이면 위 Send 와 같다.
+        bool Send(std::vector<std::byte>&& packet);
+
         // 세션 번호. 프로세스 안에서 1 부터 차례로 매기고 다시 쓰지 않는다. 같은 세션의 일을 같은 Lane 으로 보내는 키,
         // 로그에 쓴다. 0 은 쓰지 않는다(없음).
         [[nodiscard]] uint64_t Id() const noexcept
@@ -156,11 +160,12 @@ namespace Network
         void HandleRecv(uint32_t bytes, uint32_t error);                            // Lane
         void Finish(DisconnectReason reason, uint32_t osError);
 
-        bool Reserve(std::size_t bytes);                     // 쌓인 양에 bytes 를 더한다. 상한을 넘으면 끊고 false
-        void Enqueue(std::span<const std::byte> packet);     // Lane: 자리를 잡아 둔 패킷을 쌓고 Flush 를 한 번 넣는다
-        bool PostEnqueue(std::span<const std::byte> packet); // 복사해 Lane 에 넘긴다(Lane 밖, 또는 앞선 것이 있을 때)
-        void Flush();                                        // Lane: 걸린 송신이 없으면 쌓인 것을 보낸다
-        void PostSend();                                     // Lane: _sending[_sendOffset..] 을 보낸다
+        bool Reserve(std::size_t bytes);                 // 쌓인 양에 bytes 를 더한다. 상한을 넘으면 끊고 false
+        void Enqueue(std::span<const std::byte> packet); // Lane: 자리를 잡아 둔 패킷을 쌓고 Flush 를 한 번 넣는다
+        bool PostEnqueue(std::vector<std::byte> packet); // Lane 에 넘긴다(Lane 밖, 또는 앞선 것이 있을 때)
+        bool CanEnqueueHere() const noexcept;            // 지금 이 스레드에서 바로 쌓아도 되나
+        void Flush();                                    // Lane: 걸린 송신이 없으면 쌓인 것을 보낸다
+        void PostSend();                                 // Lane: _sending[_sendOffset..] 을 보낸다
         static void OnSend(IoOperation& operation, uint32_t bytes, uint32_t error); // IOCP 스레드: Lane 에 넘김
         void HandleSend(uint32_t bytes, uint32_t error);                            // Lane
 

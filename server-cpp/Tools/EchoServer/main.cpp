@@ -2,10 +2,14 @@
 // 고른다. EchoClient(C++·C#)가 부하를 건다. 2초마다 연결 수와 프로세스 메모리(working set)를 찍는다(④).
 // C# server-cs/Tools/EchoServer 와 같은 역할. A·C 비교가 끝나 진 쪽을 지울 때 --session 도 없앤다.
 //
-//     EchoServer --port 7000 --session A|C --threads 8 [--lanes 8]
+//     EchoServer --port 7000 --session A|C --threads 8 [--lanes 8] [--mode basic|direct] [--basic 8]
 //
 // A안은 Network 그룹 구조(docs/journal/network-group.html)다: IOCP 스레드 --threads 개는 완료만 꺼내 넘기고, 받기·에코·
 // 보내기는 세션의 Network Lane(--lanes 개, 키 = 접속 순번)에서 돈다. C안은 아직 IOCP 스레드에서 다 한다.
+//   --mode basic(기본): 설계대로. Network Lane 은 전달만 하고 PacketDispatcher 가 Basic 그룹(--basic 개, 키 = 세션
+//   Id)에
+//                       넘긴다. Basic Lane 이 답을 만들어 Send(move) → Network Lane 이 모아 WSASend. 끊김 정리도 Basic.
+//   --mode direct:      비교용. OnPacket(Network Lane) 안에서 바로 답한다.
 
 #include <array>
 #include <atomic>
@@ -25,6 +29,7 @@
 #include "Messaging/LaneGroupSet.h"
 #include "Network/IoEngine.h"
 #include "Network/Listener.h"
+#include "Network/PacketDispatcher.h"
 #include "Network/PacketHeader.h"
 #include "Network/Session.h"
 #include "Network/SessionPool.h"
@@ -44,6 +49,8 @@ namespace
         char session{'A'};
         uint32_t threads{8};
         uint32_t lanes{8};          // A안 Network Lane 수
+        uint32_t basic{8};          // A안 basic 모드 Basic Lane 수
+        bool direct{};              // A안 direct 모드(OnPacket 에서 바로 답)
         uint32_t maxSessions{4096}; // C안 슬롯 수
     };
 
@@ -69,6 +76,14 @@ namespace
             else if (name == "--lanes")
             {
                 options.lanes = static_cast<uint32_t>(std::stoul(std::string{value}));
+            }
+            else if (name == "--basic")
+            {
+                options.basic = static_cast<uint32_t>(std::stoul(std::string{value}));
+            }
+            else if (name == "--mode")
+            {
+                options.direct = value == "direct";
             }
             else if (name == "--max-sessions")
             {
@@ -111,11 +126,28 @@ namespace
         send(std::span<const std::byte>{packet});
     }
 
+    constexpr uint16_t EchoPacketId{0x0101}; // EchoClient(C++·C#)가 보내는 번호
+
+    // basic 모드의 에코 처리 함수(Basic Lane). 답을 새로 만들어 넘긴다(만든 쪽은 더 쓰지 않으므로 move: 복사 없이 Lane
+    // 에).
+    void EchoOnBasic(Network::Session& session, const Network::PacketHeader header,
+                     const std::span<const std::byte> body)
+    {
+        auto reply = std::vector<std::byte>(header.size);
+        Network::WritePacketHeader(std::span{reply}.first<Network::PacketHeaderSize>(), header);
+        std::memcpy(reply.data() + Network::PacketHeaderSize, body.data(), body.size());
+        (void)session.Send(std::move(reply));
+    }
+
     // A안: Session(shared_ptr). 걸어 둔 I/O 가 세션을 살려 두므로 서버는 쥐지 않는다.
+    // dispatcher·basic 이 있으면 basic 모드(Network Lane 은 전달만), 없으면 direct 모드.
     class EchoEventsA final : public Network::SessionEvents
     {
     public:
-        EchoEventsA() = default;
+        EchoEventsA(const Network::PacketDispatcher* dispatcherIn, Messaging::LaneGroup* basicIn)
+            : dispatcher{dispatcherIn}, basic{basicIn}
+        {
+        }
         EchoEventsA(const EchoEventsA&) = delete;
         EchoEventsA& operator=(const EchoEventsA&) = delete;
         EchoEventsA(EchoEventsA&&) = delete;
@@ -125,15 +157,31 @@ namespace
         void OnPacket(Network::Session& session, const Network::PacketHeader header,
                       const std::span<const std::byte> body) override
         {
-            Echo(header, body, [&session](const std::span<const std::byte> packet) { (void)session.Send(packet); });
+            if (dispatcher == nullptr)
+            {
+                Echo(header, body, [&session](const std::span<const std::byte> packet) { (void)session.Send(packet); });
+                return;
+            }
+            if (!dispatcher->Dispatch(session, header, body))
+            {
+                session.Disconnect(); // 모르는 번호(또는 받은 패킷 상한 초과)
+            }
         }
 
-        void OnDisconnected(Network::Session& /*session*/, Network::DisconnectReason /*reason*/,
+        void OnDisconnected(Network::Session& session, Network::DisconnectReason /*reason*/,
                             uint32_t /*osError*/) override
         {
-            connected.fetch_sub(1, std::memory_order_relaxed);
+            if (basic == nullptr)
+            {
+                connected.fetch_sub(1, std::memory_order_relaxed);
+                return;
+            }
+            // 규칙: Network Lane 은 전달만. 정리는 처리 함수와 같은 Basic Lane 에 넘겨 앞서 넘긴 패킷 처리 뒤에 돈다.
+            (void)basic->LaneFor(session.Id()).Post([this] { connected.fetch_sub(1, std::memory_order_relaxed); });
         }
 
+        const Network::PacketDispatcher* dispatcher;
+        Messaging::LaneGroup* basic;
         std::atomic<int32_t> connected{};
     };
 
@@ -177,8 +225,8 @@ namespace
 int main(const int32_t argc, char** argv)
 {
     const auto options = ParseOptions(argc, argv);
-    std::printf("C++ EchoServer session=%c threads=%u lanes=%u port=%u\n", options.session, options.threads,
-                options.lanes, options.port);
+    std::printf("C++ EchoServer session=%c mode=%s threads=%u lanes=%u basic=%u port=%u\n", options.session,
+                options.direct ? "direct" : "basic", options.threads, options.lanes, options.basic, options.port);
 
     if (options.session == 'C')
     {
@@ -202,11 +250,18 @@ int main(const int32_t argc, char** argv)
         ReportForever("C", [&pool] { return pool.UsedCount(); });
     }
 
-    EchoEventsA events;             // 세션보다 오래
     Messaging::LaneGroupSet groups; // 엔진보다 오래(멈추는 순서: IoEngine → Lane)
     auto& network = groups.Add(Messaging::LaneGroupKind::Network, options.lanes);
-    Network::IoEngine engine("EchoServer", options.threads); // NOLINT(misc-const-correctness)
-    std::atomic<uint64_t> nextKey{};                         // onAccept 는 여러 IOCP 스레드에서 동시에 불린다
+    Network::PacketDispatcher dispatcher;
+    Messaging::LaneGroup* basic{};
+    if (!options.direct)
+    {
+        basic = &groups.Add(Messaging::LaneGroupKind::Basic, options.basic);
+        dispatcher.Register(EchoPacketId, *basic, &EchoOnBasic);
+    }
+    EchoEventsA events{options.direct ? nullptr : &dispatcher, basic}; // 세션보다 오래
+    Network::IoEngine engine("EchoServer", options.threads);           // NOLINT(misc-const-correctness)
+    std::atomic<uint64_t> nextKey{};                                   // onAccept 는 여러 IOCP 스레드에서 동시에 불린다
     auto listener = Network::Listener::Open(engine, "127.0.0.1", options.port,
                                             [&engine, &events, &network, &nextKey](Network::Socket socket)
                                             {

@@ -115,30 +115,54 @@ namespace Network
         {
             return false;
         }
-        // 보통 길: OnPacket 안(같은 Lane)에서 답을 보내고, 앞서 Lane 에 넘긴 Send 가 없다 → 바로 쌓는다.
-        // 앞선 것이 있으면 바로 쌓으면 그것을 앞지른다. 같이 Lane 에 넘겨 뒤에 줄을 세운다.
-        if (_lane.IsInLane() && _sendsInFlight.load(std::memory_order_acquire) == 0)
+        if (CanEnqueueHere())
         {
             Enqueue(packet);
             return true;
         }
-        return PostEnqueue(packet);
+        return PostEnqueue(
+            std::vector<std::byte>(packet.begin(), packet.end())); // 버퍼는 Lane 만 만진다: 복사해 넘긴다
     }
 
-    // 보내기 버퍼는 Lane 만 만진다. 패킷을 복사해 Lane 에 넘긴다. 세는 것은 넘기기 전에 해야, 이 Send 가 돌아온 뒤
-    // 부른 Lane 안의 Send 가 반드시 0 이 아닌 값을 본다.
-    bool Session::PostEnqueue(const std::span<const std::byte> packet)
+    bool Session::Send(std::vector<std::byte>&& packet)
     {
+        ASSERT(packet.size() >= PacketHeaderSize &&
+                   ReadPacketHeader(std::span{packet}.first<PacketHeaderSize>()).size == packet.size(),
+               "Send 는 머리까지 쓴 완성 패킷을 받는다(머리의 크기 = packet.size())");
+        if (!IsConnected() || !Reserve(packet.size()))
+        {
+            return false;
+        }
+        if (CanEnqueueHere())
+        {
+            Enqueue(packet);
+            return true;
+        }
+        return PostEnqueue(std::move(packet)); // 만든 쪽이 더 쓰지 않으므로 복사 없이 옮긴다
+    }
+
+    // 보통 길: OnPacket 안(같은 Lane)에서 답을 보내고, 앞서 Lane 에 넘긴 Send 가 없다 → 바로 쌓는다.
+    // 앞선 것이 있으면 바로 쌓으면 그것을 앞지른다. 그때는 같이 Lane 에 넘겨 뒤에 줄을 세운다.
+    bool Session::CanEnqueueHere() const noexcept
+    {
+        return _lane.IsInLane() && _sendsInFlight.load(std::memory_order_acquire) == 0;
+    }
+
+    // 보내기 버퍼는 Lane 만 만진다. 패킷을 Lane 에 넘긴다. 세는 것은 넘기기 전에 해야, 이 Send 가 돌아온 뒤 부른
+    // Lane 안의 Send 가 반드시 0 이 아닌 값을 본다.
+    bool Session::PostEnqueue(std::vector<std::byte> packet)
+    {
+        const auto bytes = packet.size();
         _sendsInFlight.fetch_add(1, std::memory_order_acq_rel);
         if (!_lane.Post(
-                [self = shared_from_this(), copy = std::vector<std::byte>(packet.begin(), packet.end())]
+                [self = shared_from_this(), owned = std::move(packet)]
                 {
-                    self->Enqueue(copy);
+                    self->Enqueue(owned);
                     self->_sendsInFlight.fetch_sub(1, std::memory_order_acq_rel);
                 }))
         {
             _sendsInFlight.fetch_sub(1, std::memory_order_acq_rel);
-            _queuedBytes.fetch_sub(packet.size(), std::memory_order_relaxed);
+            _queuedBytes.fetch_sub(bytes, std::memory_order_relaxed);
             return false;
         }
         return true;
