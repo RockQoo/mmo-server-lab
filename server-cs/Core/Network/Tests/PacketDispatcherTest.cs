@@ -242,26 +242,33 @@ public class PacketDispatcherTest
     [Fact]
     public async Task PendingOverLimitDisconnects()
     {
-        await using var server = new Server { MaxPendingRecvBytes = 1024 };
+        // release 를 server 보다 먼저 만들어 나중에 정리한다: 그룹 Lane 이 다 멈춘 뒤에 Dispose(Codex 리뷰 R2).
         using var release = new ManualResetEventSlim();
-        server.Dispatcher.Register(RecordId, server.Basic, (_, _, _) => release.Wait());
-        server.Open();
-        using var client = await Connect(server.Port);
-        var packet = Packet(RecordId, new byte[100]); // 104바이트 x 50 = 5200 > 1024
+        await using var server = new Server { MaxPendingRecvBytes = 1024 };
         try
         {
-            for (var i = 0; i < 50; i++)
+            server.Dispatcher.Register(RecordId, server.Basic, (_, _, _) => release.Wait());
+            server.Open();
+            using var client = await Connect(server.Port);
+            var packet = Packet(RecordId, new byte[100]); // 104바이트 x 50 = 5200 > 1024
+            try
             {
-                await client.SendAsync(packet, TestContext.Current.CancellationToken);
+                for (var i = 0; i < 50; i++)
+                {
+                    await client.SendAsync(packet, TestContext.Current.CancellationToken);
+                }
             }
+            catch (SocketException)
+            {
+                // 서버가 끊은 뒤의 보내기는 실패한다
+            }
+            Assert.True(await WaitUntil(() => server.Events.Disconnects == 1));
+            Assert.Equal(DisconnectReason.RecvOverflow, server.Events.LastReason);
+            Assert.True(await ServerClosed(client));
         }
-        catch (SocketException)
+        finally
         {
-            // 서버가 끊은 뒤의 보내기는 실패한다
+            release.Set(); // 확인이 실패해도 멈춘 처리 함수를 풀어 준다(그룹이 멈출 때 기다리지 않게)
         }
-        Assert.True(await WaitUntil(() => server.Events.Disconnects == 1));
-        release.Set(); // 멈춘 처리 함수를 풀어 준다(그룹이 멈출 때 기다리지 않게)
-        Assert.Equal(DisconnectReason.RecvOverflow, server.Events.LastReason);
-        Assert.True(await ServerClosed(client));
     }
 }

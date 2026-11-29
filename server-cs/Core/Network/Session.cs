@@ -40,6 +40,8 @@ public interface ISessionEvents
 //     session.Disconnect();   // 어느 스레드에서든. 끊김은 OnDisconnected 로 알린다
 //
 // 한 세션의 이벤트는 한 번에 하나씩, 받은 순서대로 스레드 풀에서 돈다. 이벤트가 예외를 던지면 프로세스를 끝낸다(Lane 과 같은 규칙).
+// 받기 루프는 전달만 한다(C++ 의 Network Lane 자리): OnPacket 은 PacketDispatcher 로, OnDisconnected 도 정리를 여기서 하지 않고
+// 처리 함수와 같은 그룹 Lane(LaneFor(Id))에 넘긴다. 그래야 앞서 넘긴 패킷 처리 뒤에 정리가 돈다.
 // Disconnect 는 바로 끊는다: 보낼 줄에 남은 것은 버린다(다 보내고 끊기는 나중에 추가).
 public sealed class Session
 {

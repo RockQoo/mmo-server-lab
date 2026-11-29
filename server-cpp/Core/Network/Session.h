@@ -40,6 +40,9 @@
 //
 // 규칙
 //   - OnPacket·OnDisconnected 는 세션의 Network Lane 에서 돈다. 한 세션의 이벤트는 한 번에 하나씩, 받은 순서대로다.
+//   - Network Lane 은 전달만 한다(담당 부서). OnPacket 은 PacketDispatcher 로 넘기고, OnDisconnected 도 정리를 여기서
+//     하지 않고 처리 함수와 같은 그룹 Lane(LaneFor(Id()))에 넘긴다. 그래야 앞서 넘긴 패킷 처리 뒤에 정리가 돈다
+//     (끊김 정리가 로그인 처리보다 먼저 돌면 방금 만든 플레이어가 남는다). 게임 상태는 그 그룹 Lane 만 만진다.
 //   - Lane 은 세션보다 오래 살아야 한다. 멈추는 순서: IoEngine → Lane(흐름 순서). 이 순서만으로 세션이 정리되지는
 //     않는다: 엔진이 멈출 때 걸려 있던 I/O(또는 그 뒤 Lane 이 다시 건 I/O)는 완료되지 않아 세션이 남는다(바꾸기 전에도
 //     같았다). 모든 세션을 끊고 걸린 I/O 가 0 이 될 때까지 기다리는 서버 종료 절차는 정상 종료(graceful close)와 함께

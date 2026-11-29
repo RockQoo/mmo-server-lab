@@ -17,6 +17,9 @@ public delegate void PacketHandler(Session session, PacketHeader header, ReadOnl
 // 받은 패킷 상한(Codex 리뷰): 넘겼지만 처리되지 않은 바이트를 세션마다 세고, 상한을 넘으면 RecvOverflow 로 끊는다. 사람이 조작하는
 // 클라이언트는 처리 속도보다 빨리 보낼 일이 없다. 몰려도 끊으면 안 되는 연결(서버끼리)은 받기를 잠시 멈추는 방식을 그때 더한다.
 //
+// 끊김 정리도 같은 그룹 Lane(LaneFor(session.Id))에 넘긴다(Session 규칙: 받기 루프는 전달만). 처리 함수는 세션·상태를 못 찾으면
+// 로그를 남기고 버린다.
+//
 // 규칙: Register 는 시작할 때 한 스레드에서만(TryDispatch 가 돌기 전에). 그 뒤 TryDispatch 는 여러 세션에서 동시에 불러도 된다
 // (읽기만 한다. Dictionary 는 쓰기가 없으면 동시 읽기가 안전하다).
 //
