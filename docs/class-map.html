@@ -147,26 +147,29 @@ ul{padding-left:20px;margin:6px 0}
 <td><span class="b impl">직접 만듦</span><code>PeriodicTimer</code> 위 얇은 루프</td><td class="st">⬜ ⬜</td></tr>
 
 <!-- Network -->
-<tr><td class="mod" rowspan="8">Network</td>
-<td><code>IocpCore</code><br><span class="b warn">제안</span></td><td>완료 통지 받기·나눠 주기</td>
-<td><span class="b impl">직접 만듦</span><code>GetQueuedCompletionStatus</code> 루프(I/O 레인)</td>
-<td><span class="b no">없음</span><code>Socket</code> async가 안에서 IOCP 사용</td><td class="st">⬜ ➖</td></tr>
-<tr><td><code>Listener</code><br><span class="b warn">제안</span></td><td>접속 받기</td>
-<td><span class="b impl">직접 만듦</span><code>AcceptEx</code></td><td><span class="b impl">직접 만듦</span><code>Socket.AcceptAsync</code> 위 얇은 클래스</td><td class="st">⬜ ⬜</td></tr>
+<tr><td class="mod" rowspan="9">Network</td>
+<td><code>IocpCore</code>, <code>IoOperation</code>, <code>IoEngine</code><br><span class="b bcl">확정</span></td><td>완료 통지 받기·나눠 주기. <code>IoEngine</code> = 컴파일 때 고른 구현의 별칭(Windows 에서 <code>IocpCore</code>, 가상 함수 없음)</td>
+<td><span class="b impl">직접 만듦</span>완료 포트 1 + 스레드 N, <code>GetQueuedCompletionStatusEx</code> 64개씩</td>
+<td><span class="b no">없음</span><code>Socket</code> async가 안에서 IOCP 사용(런타임 스레드 풀)</td><td class="st">✅ ➖</td></tr>
+<tr><td><code>Listener</code>, <code>Socket</code><br><span class="b bcl">확정</span></td><td>접속 받기</td>
+<td><span class="b impl">직접 만듦</span><code>AcceptEx</code> 여러 개 걸어 두기, 실패한 받기는 다시 건다. <code>Socket</code>은 이동만 되는 래퍼</td><td><span class="b impl">직접 만듦</span><code>Socket.AcceptAsync</code> 루프 여러 개(얇은 클래스). <code>Socket</code>은 BCL</td><td class="st">✅ ✅</td></tr>
 <tr><td><code>Connector</code><br><span class="b warn">제안</span></td><td>서버끼리 연결(Gateway→World, World→Zone, 결정 005)</td>
 <td><span class="b impl">직접 만듦</span><code>ConnectEx</code>, 재접속</td><td><span class="b impl">직접 만듦</span><code>Socket.ConnectAsync</code>, 재접속</td><td class="st">⬜ ⬜</td></tr>
-<tr><td><code>Session</code><br><span class="b warn">제안</span></td><td>접속 하나: 받기·보내기·종료</td>
-<td><span class="b impl">직접 만듦</span><code>WSARecv</code>/<code>WSASend</code> + OVERLAPPED, 참조 수</td>
-<td><span class="b impl">직접 만듦</span><code>PipeReader</code>/<code>PipeWriter</code> 읽기·쓰기 루프</td><td class="st">⬜ ⬜</td></tr>
-<tr><td><code>RecvBuffer</code> / <code>SendBuffer</code><br><span class="b warn">제안</span></td><td>송수신 바이트 버퍼</td>
-<td><span class="b impl">직접 만듦</span>BufferPool 청크</td>
-<td><span class="b cs">MS·대중 라이브러리</span><code>System.IO.Pipelines</code>(NuGet)</td><td class="st">⬜ ⬜</td></tr>
-<tr><td><code>SendQueue</code><br><span class="b warn">제안</span></td><td>여러 스레드가 보내도 안 섞이게, 모아 보내기</td>
-<td><span class="b impl">직접 만듦</span>큐 + "보내는 중" 표시 + 모아서 <code>WSASend</code> 한 번</td>
-<td><span class="b no">없음</span><code>PipeWriter</code> + 쓰기 루프 하나</td><td class="st">⬜ ➖</td></tr>
-<tr><td><code>PacketFramer</code><br><span class="b warn">제안</span></td><td>바이트 흐름을 패킷으로 자르기</td>
-<td><span class="b impl">직접 만듦</span>헤더 크기 검사, 최대 크기</td>
-<td><span class="b impl">직접 만듦</span><code>ReadOnlySequence&lt;byte&gt;</code> 자르기</td><td class="st">⬜ ⬜</td></tr>
+<tr><td><code>Session</code>, <code>DisconnectReason</code><br><span class="b bcl">확정</span></td><td>접속 하나: 받기·보내기·끊기. 받은 순서대로 OnPacket, 끊기면 OnDisconnected 한 번</td>
+<td><span class="b impl">직접 만듦</span><code>WSARecv</code>/<code>WSASend</code> + OVERLAPPED, 세션 수명 A안(걸어 둔 I/O 가 <code>shared_ptr</code>을 쥠)</td>
+<td><span class="b impl">직접 만듦</span><code>PipeReader</code> 수신 루프 + 송신 <code>Pipe</code>와 송신 루프, 수명은 GC</td><td class="st">✅ ✅</td></tr>
+<tr><td><code>SessionPool</code>, <code>SessionHandle</code><br><span class="b bcl">확정</span></td><td>세션 수명 C안: 미리 만든 슬롯 + 세대 핸들(옛 핸들은 거절). A안과 비교 중이며 진 쪽을 지운다</td>
+<td><span class="b impl">직접 만듦</span>슬롯마다 원자 값 하나(세대, 핀 수, 끊는 중), <code>SessionSlotTable</code></td>
+<td><span class="b no">없음</span>GC 가 수명을 맡는다</td><td class="st">✅ ➖</td></tr>
+<tr><td><code>RecvBuffer</code><br><span class="b bcl">확정</span></td><td>받은 바이트 버퍼</td>
+<td><span class="b impl">직접 만듦</span>고정 크기 = 그 연결의 최대 패킷</td>
+<td><span class="b bcl">BCL·표준</span><code>System.IO.Pipelines</code>(.NET 10 기본 프레임워크, 설치 없음)가 버퍼를 관리</td><td class="st">✅ ➖</td></tr>
+<tr><td>보낼 줄<br>(클래스 없음, Session 안)</td><td>여러 스레드가 보내도 안 섞이게, 모아 보내기. 상한(기본 256KB) 넘으면 SendOverflow 로 끊기</td>
+<td><span class="b impl">직접 만듦</span>보낼 줄에 복사 + 두 벡터 교체로 <code>WSASend</code> 하나씩</td>
+<td><span class="b impl">직접 만듦</span>송신 <code>Pipe</code>에 복사 + 송신 루프 하나</td><td class="st">✅ ✅</td></tr>
+<tr><td><code>PacketHeader</code>, <code>PacketFramer</code><br><span class="b bcl">확정</span></td><td>바이트 흐름을 패킷으로 자르기(<code>[u16 크기][u16 ID]</code>)</td>
+<td><span class="b impl">직접 만듦</span>헤더 크기 검사, 연결마다 최대 크기</td>
+<td><span class="b impl">직접 만듦</span><code>ReadOnlySequence&lt;byte&gt;</code> 자르기</td><td class="st">✅ ✅</td></tr>
 <tr><td><code>PacketDispatcher</code><br><span class="b warn">제안</span></td><td>패킷 번호 → 처리 함수</td>
 <td><span class="b impl">직접 만듦</span>배열 표(번호가 작으면) vs <code>unordered_map</code></td>
 <td><span class="b impl">직접 만듦</span>배열 표 vs <code>Dictionary</code>. 표는 CodeGen이 만들 수도</td><td class="st">⬜ ⬜</td></tr>
