@@ -247,10 +247,12 @@ public sealed class Session
                     var rest = segment;
                     while (!rest.IsEmpty) // 일부만 보냈으면 남은 것을 다시 보낸다
                     {
-                        rest = rest[await _socket.SendAsync(rest, SocketFlags.None).ConfigureAwait(false)..];
+                        var sent = await _socket.SendAsync(rest, SocketFlags.None).ConfigureAwait(false);
+                        // 보낸 만큼 바로 뺀다. 묶음이 다 나갈 때 한꺼번에 빼면 이미 보낸 바이트가 상한에 남아 끊긴다
+                        Interlocked.Add(ref _queuedBytes, -sent);
+                        rest = rest[sent..];
                     }
                 }
-                Interlocked.Add(ref _queuedBytes, -buffer.Length);
                 reader.AdvanceTo(buffer.End);
                 if (result.IsCompleted)
                 {
