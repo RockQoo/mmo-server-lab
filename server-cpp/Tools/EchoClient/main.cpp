@@ -15,8 +15,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -97,6 +99,11 @@ namespace
             }
         }
         options.size = std::max<uint32_t>(options.size, Network::PacketHeaderSize + sizeof(int64_t));
+        if (options.size > Network::MaxPacketSize)
+        {
+            std::printf("--size must be at most %zu (packet header size is 16 bits)\n", Network::MaxPacketSize);
+            std::exit(1);
+        }
         return options;
     }
 
@@ -105,7 +112,8 @@ namespace
         return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
     }
 
-    // 연결 하나. 이벤트는 한 번에 하나씩 오므로(Session 규칙) 필드를 잠금 없이 고친다.
+    // 연결 하나. 이벤트는 한 번에 하나씩 오므로(Session 규칙) 측정 칸은 잠금 없이 고친다. 보낼 패킷(_packet)만은
+    // 처음 depth 개를 보내는 메인 스레드와 에코를 받은 IOCP 스레드가 같이 쓰므로 _sendMutex 로 막는다(C# 과 같다).
     class Connection final : public Network::SessionEvents
     {
     public:
@@ -135,6 +143,7 @@ namespace
 
         void SendNext(Network::Session& session)
         {
+            const std::scoped_lock lock{_sendMutex}; // 시각 쓰기부터 Send 의 복사가 끝날 때까지
             const auto now = NowNs();
             std::memcpy(_packet.data() + Network::PacketHeaderSize, &now, sizeof(now));
             (void)session.Send(_packet);
@@ -190,6 +199,7 @@ namespace
         std::atomic<bool> disconnected{};
 
     private:
+        std::mutex _sendMutex;
         std::vector<std::byte> _packet;
         std::shared_ptr<Network::Session> _session;
     };
@@ -268,14 +278,25 @@ int main(const int argc, char** argv)
     {
         connection->Stop();
     }
-    // 모두 끊긴 뒤에 읽는다(그 전에는 IOCP 스레드가 아직 칸을 고칠 수 있다)
+    // 끊김을 기다린 뒤 엔진을 멈추고 읽는다. 엔진 스레드가 모두 끝나야 콜백이 칸을 더 고치지 않는다(시간 안에 안 끊긴
+    // 연결이 있어도 읽기가 겹치지 않는다).
     const auto deadline = Clock::now() + std::chrono::seconds{5};
+    auto timedOut = uint32_t{};
     for (const auto& connection : connections)
     {
         while (!connection->disconnected.load(std::memory_order_acquire) && Clock::now() < deadline)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
         }
+        timedOut += connection->disconnected.load(std::memory_order_acquire) ? 0 : 1;
+    }
+    engine.Stop();
+    if (timedOut > 0)
+    {
+        std::printf("warning: %u connection(s) did not disconnect within 5s\n", timedOut);
+    }
+    for (const auto& connection : connections)
+    {
         echoes += connection->echoes;
         unexpected += connection->unexpectedDisconnect ? 1 : 0;
         for (auto bucket = std::size_t{}; bucket < buckets.size(); ++bucket)

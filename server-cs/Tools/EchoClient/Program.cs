@@ -42,6 +42,25 @@ await Task.Delay(TimeSpan.FromSeconds(options.Seconds)).ConfigureAwait(false);
 Connection.Phase = Connection.Stopping;
 var elapsed = Stopwatch.GetElapsedTime(started);
 
+// 모두 끊고 OnDisconnected 가 올 때까지 기다린 뒤 읽는다. 그 전에는 스레드 풀의 OnPacket 이 아직 칸을 고칠 수 있다.
+// OnDisconnected 는 한 연결의 마지막 이벤트다.
+var done = new Task[connections.Length];
+for (var i = 0; i < connections.Length; ++i)
+{
+    connections[i].Stop();
+    done[i] = connections[i].Done;
+}
+try
+{
+    await Task.WhenAll(done).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+}
+catch (TimeoutException)
+{
+    await Console.Error.WriteLineAsync("some connections did not disconnect within 5s: measurement discarded")
+        .ConfigureAwait(false);
+    return 1;
+}
+
 var buckets = new long[LatencyHistogram.BucketCount];
 long echoes = 0;
 var disconnected = 0;
@@ -53,12 +72,12 @@ foreach (var connection in connections)
     {
         buckets[b] += connection.Buckets[b];
     }
-    connection.Stop();
 }
 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
     $"client=cs connections={options.Connections} depth={options.Depth} size={options.Size} " +
     $"echoesPerSec={echoes / elapsed.TotalSeconds:F0} p50us={Percentile(buckets, echoes, 0.50) / 1000.0:F1} " +
     $"p99us={Percentile(buckets, echoes, 0.99) / 1000.0:F1} disconnected={disconnected}"));
+return 0;
 
 // 칸에서 q 분위의 위쪽 경계(ns)
 static long Percentile(long[] buckets, long total, double q)
@@ -93,12 +112,19 @@ internal sealed record Options(int Port, int Connections, int Depth, int Size, i
         {
             values[args[i]] = int.Parse(args[i + 1], CultureInfo.InvariantCulture);
         }
-        return new Options(values["--port"], values["--connections"], values["--depth"],
-            Math.Max(values["--size"], PacketHeader.HeaderSize + sizeof(long)), values["--warmup"], values["--seconds"]);
+        var size = Math.Max(values["--size"], PacketHeader.HeaderSize + sizeof(long));
+        if (size > PacketHeader.MaxPacketSize)
+        {
+            Console.Error.WriteLine($"--size must be at most {PacketHeader.MaxPacketSize} (packet header size is 16 bits)");
+            Environment.Exit(1);
+        }
+        return new Options(values["--port"], values["--connections"], values["--depth"], size, values["--warmup"],
+            values["--seconds"]);
     }
 }
 
-// 연결 하나. 이벤트는 한 번에 하나씩 오므로(Session 규칙) 필드를 잠금 없이 고친다.
+// 연결 하나. 이벤트는 한 번에 하나씩 오므로(Session 규칙) 측정 칸은 잠금 없이 고친다. 보낼 패킷(_packet)만은 처음
+// depth 개를 보내는 메인 흐름과 에코를 받은 스레드 풀이 같이 쓰므로 _sendLock 으로 막는다(C++ 과 같다).
 internal sealed class Connection : ISessionEvents
 {
     public const int WarmingUp = 0;
@@ -106,6 +132,8 @@ internal sealed class Connection : ISessionEvents
     public const int Stopping = 2;
 
     private static int s_phase = WarmingUp;
+    private readonly Lock _sendLock = new();
+    private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly byte[] _packet;
     private Session? _session;
 
@@ -125,6 +153,9 @@ internal sealed class Connection : ISessionEvents
     public long Echoes { get; private set; }
     public bool Disconnected { get; private set; }
 
+    // OnDisconnected 가 끝나면 완료(그 뒤로 이 연결의 칸을 고치는 이벤트는 없다)
+    public Task Done => _done.Task;
+
     public void Start(Socket socket) => _session = Session.Start(socket, this);
 
     public void Stop() => _session?.Disconnect();
@@ -132,8 +163,11 @@ internal sealed class Connection : ISessionEvents
     // 본문 앞 8바이트에 지금 시각을 넣어 보낸다
     public void SendNext()
     {
-        BinaryPrimitives.WriteInt64LittleEndian(_packet.AsSpan(PacketHeader.HeaderSize), Stopwatch.GetTimestamp());
-        _session!.Send(_packet);
+        lock (_sendLock) // 시각 쓰기부터 Send 의 복사가 끝날 때까지
+        {
+            BinaryPrimitives.WriteInt64LittleEndian(_packet.AsSpan(PacketHeader.HeaderSize), Stopwatch.GetTimestamp());
+            _session!.Send(_packet);
+        }
     }
 
     public void OnPacket(Session session, PacketHeader header, ReadOnlySequence<byte> body)
@@ -160,5 +194,6 @@ internal sealed class Connection : ISessionEvents
         {
             Disconnected = true;
         }
+        _done.TrySetResult();
     }
 }
