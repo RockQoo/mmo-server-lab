@@ -92,7 +92,7 @@ ul{padding-left:20px;margin:6px 0}
 <tr><td><code>LaneGroup</code><br><span class="b bcl">확정</span></td><td>키로 Lane 하나를 고름. 같은 키 → 항상 같은 Lane(키별 순서). 많은 키는 splitmix64로 섞기, 존은 번호로</td>
 <td><span class="b impl">직접 만듦</span><code>LaneFor(key)</code>, <code>At(i)</code>, 스레드 이름 <code>"이름-i"</code>. 소멸자는 모두 멈춘 뒤 해제</td>
 <td><span class="b impl">직접 만듦</span><code>LaneFor(long)</code>, 인덱서 <code>[i]</code>. 이름 없음(스레드 풀)</td><td class="st">✅ ✅</td></tr>
-<tr><td><code>MessageRouter</code><br><span class="b bcl">확정</span></td><td>Processor 종류 + 키 → Lane. 다른 서버면 직렬화해서 보냄(결정 004, 11-27). <b>2단계(존 이동)에 만든다</b>: 1단계 ZoneServer 안은 <code>ZoneProcessor</code>뿐. <code>GuildProcessor</code>는 ServiceServer(5단계)에 있어 Zone에서는 다른 서버로 보내기</td>
+<tr><td><code>MessageRouter</code><br><span class="b bcl">확정</span></td><td>Processor 종류 + 키 → Lane. 다른 서버면 직렬화해서 보냄(결정 004, 11-27). <b>2단계(존 이동)에 만든다</b>: 1단계 ZoneServer 안은 <code>ZoneProcessor</code>뿐. <code>GuildProcessor</code>는 World(5단계, 결정 005)에 있어 Zone에서는 다른 서버로 보내기</td>
 <td><span class="b impl">직접 만듦</span><code>Post&lt;GuildProcessor&gt;(guildId, msg)</code>. 키 타입·<code>On(msg)</code>를 컴파일 때 검사, 안쪽은 <code>ProcessorKind</code> 배열</td>
 <td><span class="b impl">직접 만듦</span><code>Post&lt;GuildProcessor, BuyReq&gt;(guildId, msg)</code>. 제네릭 제약(<code>IProcessor&lt;TKey&gt;</code>, <code>IHandle&lt;TMsg&gt;</code>)</td><td class="st">⬜ ⬜</td></tr>
 
@@ -153,7 +153,7 @@ ul{padding-left:20px;margin:6px 0}
 <td><span class="b no">없음</span><code>Socket</code> async가 안에서 IOCP 사용</td><td class="st">⬜ ➖</td></tr>
 <tr><td><code>Listener</code><br><span class="b warn">제안</span></td><td>접속 받기</td>
 <td><span class="b impl">직접 만듦</span><code>AcceptEx</code></td><td><span class="b impl">직접 만듦</span><code>Socket.AcceptAsync</code> 위 얇은 클래스</td><td class="st">⬜ ⬜</td></tr>
-<tr><td><code>Connector</code><br><span class="b warn">제안</span></td><td>서버끼리 연결(Gateway→Zone)</td>
+<tr><td><code>Connector</code><br><span class="b warn">제안</span></td><td>서버끼리 연결(Gateway→World, World→Zone, 결정 005)</td>
 <td><span class="b impl">직접 만듦</span><code>ConnectEx</code>, 재접속</td><td><span class="b impl">직접 만듦</span><code>Socket.ConnectAsync</code>, 재접속</td><td class="st">⬜ ⬜</td></tr>
 <tr><td><code>Session</code><br><span class="b warn">제안</span></td><td>접속 하나: 받기·보내기·종료</td>
 <td><span class="b impl">직접 만듦</span><code>WSARecv</code>/<code>WSASend</code> + OVERLAPPED, 참조 수</td>
@@ -195,14 +195,12 @@ ul{padding-left:20px;margin:6px 0}
 <h2>서버 (Core를 쓰는 쪽)</h2>
 <div class="wrap"><table>
 <tr><th>서버</th><th>하는 일</th><th>C++</th><th>C#</th><th>단계</th></tr>
-<tr><td><code>Gateway</code></td><td>클라 소켓, 세션별 경로표, 묶음 전송</td><td colspan="2">같은 구조, 같은 이름</td><td>1</td></tr>
-<tr><td><code>ZoneServer</code></td><td>전투·이동. 존마다 Lane과 틱(실행 단위 <code>ZoneProcessor</code>, 기능 <code>MoveSystem</code>·<code>CombatSystem</code>, 11-18 결정)</td><td colspan="2">같은 구조, 같은 이름</td><td>1~2</td></tr>
-<tr><td><code>Coordinator</code></td><td>서버 등록·배치·조회</td><td colspan="2">같은 구조</td><td>3</td></tr>
-<tr><td><code>DbWriter</code></td><td>모아서 저장, 데이터별 저장 기준표</td><td colspan="2">같은 구조</td><td>4</td></tr>
-<tr><td><code>ServiceServer</code></td><td>길드·파티</td>
+<tr><td><code>Gateway</code></td><td>클라 소켓을 받아 World로 넘김(게임 로직 없음), 세션별 묶음 전송. 패킷 머리 ID 분류로 목적지를 고르는 자리를 둠(지금은 모두 World, 결정 005)</td><td colspan="2">같은 구조, 같은 이름</td><td>1</td></tr>
+<tr><td><code>World</code></td><td>세션별 경로표(어느 Zone인가), 로그인(<code>C2WLogin</code>), 존 배정·이동, 공용 데이터(공용 재화, 길드·파티, 우편), <b>DB 관문</b>(UnitOfWork + 작업 번호 원장 + Outbox). 결정 001의 Coordinator·DbWriter·ServiceServer를 모음(결정 005, 나눌 근거가 측정으로 나오면 뗀다)</td>
 <td><span class="b impl">직접 만듦</span>길드·파티마다 Lane(직접 만든 액터)</td>
-<td><span class="b cs">MS·대중 라이브러리</span><b>Microsoft Orleans</b>: 길드·파티 = grain(<code>IGuildGrain</code> 등, 제안). 2026-11-26 결정, NuGet 설치는 그때 확인</td><td>5</td></tr>
-<tr><td><code>BotServer</code>, UE5 클라</td><td>부하 테스트, 뷰어</td><td>C++ 하나</td><td>➖ (두 서버에 같은 봇)</td><td>-</td></tr>
+<td><span class="b cs">MS·대중 라이브러리</span>길드·파티 = <b>Microsoft Orleans</b> grain(2026-11-26 결정, ServiceServer 때 정한 것). World 안에 둘지는 길드·파티 단계에서 다시 본다</td><td>1~5</td></tr>
+<tr><td><code>ZoneServer</code></td><td>전투·이동. 존마다 Lane과 틱(실행 단위 <code>ZoneProcessor</code>, 기능 <code>MoveSystem</code>·<code>CombatSystem</code>, 11-18 결정)</td><td colspan="2">같은 구조, 같은 이름</td><td>1~2</td></tr>
+<tr><td><code>BotServer</code>, UE5 클라</td><td>부하 테스트(클라이언트처럼 Gateway에 붙음), 뷰어</td><td>C++ 하나</td><td>➖ (두 서버에 같은 봇)</td><td>-</td></tr>
 </table></div>
 
 <h2>정해야 할 것</h2>
