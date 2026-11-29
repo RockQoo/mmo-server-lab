@@ -45,6 +45,9 @@ namespace Messaging
 
         [[nodiscard]] std::size_t Count() const noexcept;
 
+        // 지금 이 코드가 이 풀의 일꾼에서 도는가. 일꾼 안에서 기다리면 안 되는 일(풀 Lane 의 Stop)을 막는 데 쓴다.
+        [[nodiscard]] bool IsInWorker() const noexcept;
+
     private:
         friend class Lane;
 

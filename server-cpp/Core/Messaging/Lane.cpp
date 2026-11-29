@@ -93,6 +93,9 @@ namespace Messaging
         if (_pool != nullptr)
         {
             // 풀 Lane: 새 일을 막고, 줄에 섰거나 도는 묶음이 다 끝날 때까지 기다린다(RunBatch 가 잠금 안에서 깨운다)
+            // 일꾼 안에서 기다리면, 기다리는 Lane 을 돌릴 일꾼이 모자라 교착할 수 있다(일꾼 하나면 반드시). 같은 풀의
+            // 다른 Lane 에서 부르는 것도 막는다(Codex 리뷰 R2). 멈추기는 일꾼 밖(서버 종료, LaneGroupSet::Stop)에서.
+            ASSERT(!_pool->IsInWorker(), "Lane::Stop of a pooled lane called from a worker of the same pool");
             std::unique_lock lock{_mutex};
             _stopping = true;
             _wake.wait(lock, [this] { return !_scheduled; });

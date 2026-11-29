@@ -23,16 +23,30 @@ namespace Messaging
     {
         ASSERT(threadCount > 0, "WorkerPool needs at least one thread");
         _threads.reserve(threadCount);
-        for (auto i = std::size_t{0}; i < threadCount; ++i)
+        try
         {
-            _threads.emplace_back(
-                [this, threadName = std::format("{}-{}", name, i)]
-                {
-                    // 실패해도 동작에는 영향이 없다(디버깅 표시용)
-                    static_cast<void>(Base::SetCurrentThreadName(threadName));
-                    Run();
-                });
+            for (auto i = std::size_t{0}; i < threadCount; ++i)
+            {
+                _threads.emplace_back(
+                    [this, threadName = std::format("{}-{}", name, i)]
+                    {
+                        // 실패해도 동작에는 영향이 없다(디버깅 표시용)
+                        static_cast<void>(Base::SetCurrentThreadName(threadName));
+                        Run();
+                    });
+            }
         }
+        catch (...)
+        {
+            // 만들다 실패하면 소멸자가 불리지 않는다. 이미 시작한 일꾼을 멈추고 기다린 뒤 다시 던진다(Codex 리뷰 R3).
+            Stop();
+            throw;
+        }
+    }
+
+    bool WorkerPool::IsInWorker() const noexcept
+    {
+        return t_currentPool == this;
     }
 
     WorkerPool::~WorkerPool()
@@ -109,6 +123,7 @@ namespace Messaging
             }
 
             Lane* lane{};
+            auto wakeMore = false;
             {
                 std::unique_lock lock{_mutex};
                 if (spun)
@@ -128,6 +143,13 @@ namespace Messaging
                 lane = _ready.front();
                 _ready.pop_front();
                 _readyCount.fetch_sub(1, std::memory_order_relaxed);
+                // 줄에 Lane 이 더 남았는데 돌며 기다리는 일꾼이 없으면 하나를 더 깨운다(깨어난 일꾼도 같은 규칙으로
+                // 이어 깨운다). 없으면 Lane 여러 개가 몰릴 때 일꾼 하나가 차례로 다 돌게 된다(Codex 리뷰 R1).
+                wakeMore = !_ready.empty() && _sleeping > 0 && _spinning.load(std::memory_order_relaxed) == 0;
+            }
+            if (wakeMore)
+            {
+                _wake.notify_one();
             }
             lane->RunBatch();
         }

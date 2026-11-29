@@ -150,3 +150,36 @@ TEST(WorkerPool, LaneGroupSetPooledGroupsShareWorkers)
     EXPECT_EQ(back.load(), Count);
     groups.Stop();
 }
+
+// 쉬던 풀에 Lane 여러 개의 일을 한꺼번에 넣으면 일꾼 여럿이 동시에 돌린다: 일 4개가 서로를 기다려야 끝나므로, 일꾼
+// 하나가 차례로 돌면 시간 안에 만나지 못한다(Codex 리뷰 R1: 돌며 기다리는 일꾼이 있어도 남은 Lane 은 더 깨운다).
+TEST(WorkerPool, IdlePoolRunsBurstOfLanesInParallel)
+{
+    constexpr int32_t Lanes = 4;
+    WorkerPool pool("Test", Lanes);
+    std::this_thread::sleep_for(std::chrono::milliseconds{50}); // 일꾼들이 잠들 때까지
+    std::atomic<int32_t> arrived{0};
+    std::atomic<int32_t> met{0};
+    {
+        LaneGroup group("Pooled", Lanes, pool);
+        for (auto i = std::size_t{0}; i < static_cast<std::size_t>(Lanes); ++i)
+        {
+            ASSERT_TRUE(group.At(i).Post(
+                [&]
+                {
+                    arrived.fetch_add(1);
+                    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+                    while (arrived.load() < Lanes && std::chrono::steady_clock::now() < until)
+                    {
+                        std::this_thread::yield();
+                    }
+                    if (arrived.load() == Lanes)
+                    {
+                        met.fetch_add(1);
+                    }
+                }));
+        }
+        group.Stop();
+    }
+    EXPECT_EQ(met.load(), Lanes);
+}
