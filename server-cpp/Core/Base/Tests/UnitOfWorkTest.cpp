@@ -255,3 +255,21 @@ TEST(UnitOfWorkTest, ErrorWithoutWorkDoesNothing)
     EXPECT_EQ(player.gold, before.gold);
     EXPECT_TRUE(player.rollbackLog.empty());
 }
+
+// 목록이 여러 번 늘어나도(꽉 찼을 때 두 배, Codex 리뷰 R1) 모두 기록되고 모두 되돌아간다
+TEST(UnitOfWorkTest, ManyWorksAllRollBack)
+{
+    FakePlayer player;
+    {
+        TestUnitOfWork uow(RequestId);
+        for (int64_t i = 0; i < 100; ++i)
+        {
+            uow.Add<GoldWork>(player, 1);
+        }
+        EXPECT_EQ(uow.Count(), 100u);
+        EXPECT_EQ(player.gold, 1100);
+        uow.SetErrorCode(TestError::NotEnoughGold);
+    }
+    EXPECT_EQ(player.gold, 1000);
+    EXPECT_EQ(player.rollbackLog.size(), 100u);
+}

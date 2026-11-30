@@ -53,8 +53,12 @@ namespace Base
             ASSERT(!HasError(), "SetErrorCode 뒤에 Add");
             auto work = std::make_unique<T>(std::forward<Args>(args)...);
             T& added = *work;
-            // 자리를 먼저 잡는다: Apply 뒤 push_back 이 할당에 실패하면 적용만 되고 기록이 빠진다
-            _works.reserve(_works.size() + 1);
+            // 자리를 먼저 잡는다: Apply 뒤 push_back 이 할당에 실패하면 적용만 되고 기록이 빠진다. 꽉 찼을 때만 두 배로
+            // (reserve(size + 1) 은 MSVC 가 딱 그만큼만 잡아 Add 마다 다시 할당한다, Codex 리뷰 R1)
+            if (_works.size() == _works.capacity())
+            {
+                _works.reserve(_works.empty() ? InitialCapacity : _works.capacity() * 2);
+            }
             added.Apply();
             _works.push_back(std::move(work));
             return added;
@@ -115,6 +119,8 @@ namespace Base
         }
 
     private:
+        static constexpr std::size_t InitialCapacity{4}; // 요청 하나의 변경은 보통 몇 개다(추측)
+
         WorkList _works{};
         Ruid _requestId{};
         int32_t _errorCode{}; // 0 = 성공

@@ -35,9 +35,11 @@ public abstract class UnitOfWork : IDisposable
     public int Count => _works.Count;
 
     // 검사가 끝난 뒤에 부른다. Apply 한 뒤 목록에 넣는다(적용과 기록이 한 곳). 실패 표시 뒤에 부르면 Trace.Assert.
+    // Dispose(결말) 뒤에 부르면 Apply 전에 ObjectDisposedException: 결말이 다시 오지 않아 메모리만 바뀐다(Codex 리뷰 R2).
     public T Add<T>(T work)
         where T : IWork
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(work);
         Trace.Assert(!HasError, "UnitOfWork.Add after SetErrorCode");
         // 자리를 먼저 잡는다: Apply 뒤 Add 가 할당에 실패하면 적용만 되고 기록이 빠진다
@@ -52,6 +54,7 @@ public abstract class UnitOfWork : IDisposable
     public void SetErrorCode<TError>(TError errorCode)
         where TError : struct, Enum
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         var value = Convert.ToInt32(errorCode, CultureInfo.InvariantCulture);
         Trace.Assert(value != 0, "UnitOfWork.SetErrorCode with success(0)");
         if (_errorCode == 0)

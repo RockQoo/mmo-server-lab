@@ -114,6 +114,18 @@ public class UnitOfWorkTest
         Assert.Equal(1, uow.FinishCount);
     }
 
+    // 결말 뒤의 변경은 Apply 전에 거절한다(결말이 다시 오지 않아 메모리만 바뀌는 것을 막는다, Codex 리뷰 R2)
+    [Fact]
+    public void AddAfterDisposeThrowsBeforeApply()
+    {
+        var player = new FakePlayer();
+        var uow = new TestUnitOfWork(s_requestId);
+        uow.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => uow.Add(new GoldWork(player, -300)));
+        Assert.Throws<ObjectDisposedException>(() => uow.SetErrorCode(TestError.NotEnoughGold));
+        Assert.Equal(1000, player.Gold);
+    }
+
     private enum TestError
     {
         Success = 0,
