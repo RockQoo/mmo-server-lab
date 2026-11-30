@@ -35,6 +35,7 @@
 | [messagequeue.html](journal/messagequeue.html) | 메시지 큐: 객체 vs 직렬화한 바이트, 생산자 N → 소비자 M 측정 틀, N:M에서 C++ Lane이 C# Channel보다 느린 이유(가설), "C# Channel은 lock-free"를 소스로 바로잡은 일 |
 | [iocp.html](journal/iocp.html) | IOCP 완료 통지: C++ 에코가 C#보다 느렸던 원인 찾기(소켓 옵션 FILE_SKIP_COMPLETION_PORT_ON_SUCCESS 비교, 프로파일러, 하나씩 빼 보기), 진짜 원인은 WSASend 를 묶지 않은 것(바로잡음 포함), [지금]·[변경안] 그림 |
 | [network-group.html](journal/network-group.html) | Network 그룹 설계: IOCP 스레드는 완료만 꺼내 세션의 Network Lane 에 넘기고, 받기·PacketDispatcher·보내기 모으기는 Network Lane 에서, 로직은 Basic 그룹. 용어(LaneGroupKind·LaneGroupSet), 순서 그림, epoll 로 옮길 때, C#은 바꾸지 않는 것 |
+| [unitofwork.html](journal/unitofwork.html) | UnitOfWork 그림(결정 006): 폴더와 의존 방향(서버 → Common → Core), Task Apply·Rollback 표, 플레이어 순서 규칙(규칙 없음 vs 있음), 순서 그림 4개(Zone 만 / World 검증 성공 / 거절 / 기다리는 중 존 이동), 바로잡음 |
 
 ### decisions (설계 결정)
 
@@ -45,6 +46,7 @@
 | [003-lane-ordering-guarantee.md](decisions/003-lane-ordering-guarantee.md) | Lane의 보장: 같은 Lane에 넣은 일은 Post가 끝난 순서대로(넣은 스레드가 달라도). ConcurrentQueue 제외, 묶어 넣기는 조건부, 콘텐츠 규칙(길드 재료 구매 예) |
 | [004-packet-flow-and-message-router.md](decisions/004-packet-flow-and-message-router.md) | 패킷 흐름(IOCP에서 역직렬화, 수신 단위로 묶어 넣기, PacketDispatcher), MessageRouter 사용법(템플릿 + enum, 컴파일 검사), 틱 위치 R&D |
 | [005-world-centered-structure.md](decisions/005-world-centered-structure.md) | 서버 구조 기준선: World 중심(Client → Gateway → World → Zone, 결정 001 을 바꿈). 패킷 이름 C2W·C2Z(Req·Ack 생략), 공용 데이터는 World, DB 관문 하나 + UnitOfWork + 작업 번호 원장 + Outbox, 다시 볼 조건 4개 |
+| [006-unit-of-work.md](decisions/006-unit-of-work.md) | UnitOfWork: Zone 이 먼저 적용, World 검증이 필요하면 거절 시 Task 별 Rollback(005 트랜잭션 4번을 바꿈). Task 는 Apply·Rollback 강제, 파생 소멸자에서 결말, 플레이어 순서 규칙(A → A 결과 → B), Core 옆 Common, 흐름 그림 4개 |
 
 ### units (단위 보고서)
 
