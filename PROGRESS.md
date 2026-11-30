@@ -33,7 +33,9 @@
 
 ## 개발 순서 (2026-11-27 결정)
 
-Core를 전부 만들고 넘어가지 않는다. **1단계(Gateway ×1 + ZoneServer ×1 + BotServer)에 필요한 Core만 만들고 바로 게임 레이어로 간다.** 그 뒤로는 Core와 게임 레이어를 번갈아 키운다(DB는 4단계 DbWriter 때).
+Core를 전부 만들고 넘어가지 않는다. **1단계(Gateway ×1 + ZoneServer ×1 + BotServer)에 필요한 Core만 만들고 바로 게임 레이어로 간다.** 그 뒤로는 Core와 게임 레이어를 번갈아 키운다.
+
+**바뀜(2026-11-30 사용자 결정): Network 마무리(Connector, 브로드캐스트용 Send, 정상 종료)와 DB 까지 Core 로 만들고 게임 서버로 간다.** DB 는 4단계가 아니라 지금 Core 라이브러리로 만든다(UnitOfWork 결말이 DB 로 이어지기 때문, 결정 006).
 
 | 순위 | 항목 | 라이브러리 | 이유 |
 |---|---|---|---|
@@ -45,11 +47,11 @@ Core를 전부 만들고 넘어가지 않는다. **1단계(Gateway ×1 + ZoneSer
 | 6 | Metrics(카운터, 지연 히스토그램) | Metrics | 부하 테스트의 틱 지연 p99, GC 비교(노트 계획 F). ✅ 2026-11-28: C++ `MetricCounter`(칸 16개)·`LatencyHistogram`(528칸)·`ScopedTimer`·`MetricsReporter`, C# BCL `Meter` 기록 + `MetricsCollector`(`MeterListener`, 칸 16개)·같은 528칸·`ScopedTimer`·`MetricsReporter`. 칸 나누기로 16스레드 C++ 25배, C# 15배(performance.html 사례 16). 측정 비용: 시계 18/16ns, 기록 8.5/7.3ns. 다음: 리뷰 |
 | 7 | 직렬화 필드 비용(노트 계획 D) | Base | 패킷마다 쓰인다. ✅ 2026-11-28: ① C++ `WriteBytes`·`ReadBytes` 인라인 + 쓰기 `resize`·`memcpy` ② 통째 복사(C++ `Base::Blittable` 컴파일 검사, C# `Blittable<T, TCodec>` 처음 한 번 비교) → Inventory 쓰기 C++ 789 → 12.9ns, C# 208 → 10.5ns(performance.html 사례 10). 다음: 리뷰 |
 | ~~8~~ | ~~CodeGen~~ → **보류**(2026-11-28) | 도구 | 쓸 곳(1단계 게임 메시지)이 아직 없고 패킷 머리·ID 규칙은 Network에서 정해진다. Core를 먼저 만들고 패킷은 손으로 쓰다가, 쌓이면 검토(다시 볼 때: C++·C# 두 벌 맞추기가 반복될 때, UE5 클라 붙을 때, 기획 데이터 표 생길 때). 후보(JSON 통일, 원시 문자열 생성, 파일 나누기, ID 분류+번호, Dispatcher 등록)는 `docs/journal/codegen.html` |
-| 8 | Config | Base | 포트·IOCP·Lane 수를 재빌드 없이 바꾸는 틀. 값은 1단계 봇 부하 테스트로 정한다. 처음 읽는 곳이 Network·ZoneServer `main`이라 Network 바로 앞(2026-11-27 순서 변경). nlohmann/json 설치 확인 |
-| 9 | Network | Network | 1단계의 핵심. BufferPool 3판, 수신 단위 묶어 넣기(결정 004) |
-| 11 | DB | DB | 4단계(DbWriter) 때 |
+| 8 | ✅ Config(`ConfigReader`, 단위 보고서 013) | Base | 포트·IOCP·Lane 수를 재빌드 없이 바꾸는 틀. 값은 1단계 봇 부하 테스트로 정한다. 처음 읽는 곳이 Network·ZoneServer `main`이라 Network 바로 앞(2026-11-27 순서 변경). nlohmann/json 설치 확인 |
+| 9 | 🔨 Network(Listener·Session·PacketDispatcher·Network Lane·풀 Lane ✅, Connector C++ ✅ 2026-11-30, 남은 것: Connector C#, 브로드캐스트용 Send, 정상 종료) | Network | 1단계의 핵심. BufferPool 3판, 수신 단위 묶어 넣기(결정 004) |
+| 10 | DB | DB | **게임 서버 전에(2026-11-30 결정)**. C++ ODBC, C# Microsoft.Data.SqlClient, 커넥션 풀, DB Lane |
 
-- **1단계 진입 조건**: 위 1, 3~9번. 끝나면 1단계 게임 레이어: 접속 → 로그인(토큰 없음) → 존 입장 → 이동 브로드캐스트(틱 R&D A vs B 실제 비교) → 공격 1종 → 봇 수백~수천 명 첫 부하 테스트 → UE5 뷰어.
+- **1단계 진입 조건**: 위 1, 3~10번(2026-11-30: DB 포함). 끝나면 1단계 게임 레이어: 접속 → 로그인(토큰 없음) → 존 입장 → 이동 브로드캐스트(틱 R&D A vs B 실제 비교) → 공격 1종 → 봇 수백~수천 명 첫 부하 테스트 → UE5 뷰어.
 - **틈날 때(막지 않음)**: 풀 N:M 측정(PC가 쉴 때), BufferPool 인라인(노트 계획 C), C# GC 공부(노트 계획 E, Metrics 뒤가 좋다).
 
 ## Core 라이브러리
@@ -64,10 +66,10 @@ Core를 전부 만들고 넘어가지 않는다. **1단계(Gateway ×1 + ZoneSer
 | 4 | Log | `Log` | 비동기 로거 (Messaging 큐 사용) / C#: Serilog (2026-11-26, NuGet 설치는 그때 확인) | 동기 vs 비동기 비용 | ✅ `Log`(카테고리, 로그 Lane, Console·File) | ✅ Serilog(+ Async) |
 | 5 | Scheduling | `Scheduling` | 예약 실행(`Scheduler`, `TimerHeap`, `TimerId`), 고정 틱 루프(ZoneServer 때) / C#: BCL `TimeProvider.CreateTimer`(TimerHeap 없음) | 우선순위 큐 vs 타이머 휠 ✅ TimerHeap 유지(performance.html 사례 15) | ✅ `TimerHeap`, `Scheduler` | ✅ `Scheduler` |
 | 6 | Metrics | `Metrics` | 카운터, 지연 히스토그램(p50/p99), 로그 한 줄(`MetricsReporter`) / C#: BCL `System.Diagnostics.Metrics` + `MetricsCollector` | 측정 비용 ✅, 카운터 칸 나누기 ✅(performance.html 사례 16) | ✅ `MetricCounter`, `LatencyHistogram`, `ScopedTimer`, `MetricsReporter` | ✅ `MetricsCollector`, `LatencyHistogram`, `ScopedTimer`, `MetricsReporter` |
-| 7 | Network | `Network` | C++: IOCP / C#: `Socket` + `System.IO.Pipelines`. Listener, Connector, Session, 송수신 버퍼, 패킷 프레이밍 | I/O 레인 1→N, Nagle, 모아 보내기 | ⬜ | ⬜ |
+| 7 | Network | `Network` | C++: IOCP / C#: `Socket` + `System.IO.Pipelines`. Listener, Connector, Session, 송수신 버퍼, 패킷 프레이밍 | I/O 레인 1→N, Nagle, 모아 보내기 | 🔨 IocpCore·Listener·Session·PacketDispatcher·Connector | 🔨 Listener·Session·PacketDispatcher |
 | 8 | DB | `DB` | ODBC / ADO.NET, 커넥션 풀, DB 큐 | 동기 vs 비동기 vs 모아서 쓰기 | ⬜ | ⬜ |
 | - | CrashDump | Base (2026-11-26) | 크래시 때 미니덤프 저장 | 일부러 크래시 내서 덤프 확인 | ✅ 덤프 스레드·처리기·수동 Write·스냅샷 | ✅ 수동 Write(재시도 1회), 자동은 런타임 설정 |
-| - | Config | Base (2026-11-26) | 설정 파일 읽기 (레인 수, 포트). JSON(주석 허용): C++ nlohmann/json(그때 설치), C# `System.Text.Json` (2026-11-26) | 재빌드 없이 벤치마크 조건 변경 | ⬜ | ⬜ |
+| - | Config | Base (2026-11-26) | 설정 파일 읽기 (레인 수, 포트). JSON(주석 허용): C++ nlohmann/json(그때 설치), C# `System.Text.Json` (2026-11-26) | 재빌드 없이 벤치마크 조건 변경 | ✅ `ConfigReader` | ✅ `ConfigReader` |
 
 나중에 비교 실험할 것: RIO(Registered I/O) vs IOCP, mimalloc vs 기본 할당자, DeadlockDetector, UTF-8 검사(단순 구현 vs simdutf vs 끔. 즉석 측정 2026-11-19: 한글 1KB 채팅 읽기의 약 65%가 검사, 이름은 약 15~20%), C++ vs C# 틱 지연 p99·처리량·GC 멈춤, Lane 큐(mutex + 두 버퍼 교체 vs lock-free MPSC(moodycamel::ConcurrentQueue는 순서 보장을 못 지켜 제외, decisions/003), C#은 `Channel<T>` 설정별. 생산자 수·일 크기별 처리량과 지연. 처음엔 mutex + 두 버퍼로 만든다, 2026-11-24), Lane 스레드 코어 고정(끔 vs 하드 고정 `SetThreadAffinityMask` vs 힌트 `SetThreadIdealProcessor`, 틱 지연 p99로 비교. 기본은 끔, 2026-11-26), BufferPool 3판(Lane 자체 풀 + 원격 반납함): Network 단위에서 실제 송신 흐름(Lane이 빌리고 IOCP가 반납)으로 2판과 벤치마크해 조금이라도 좋으면 넣는다(2026-11-26 결정, docs/journal/bufferpool.html).
 
