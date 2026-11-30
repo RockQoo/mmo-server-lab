@@ -90,8 +90,10 @@ add_library(Base STATIC
     Core/Base/StrongId.h
     Core/Base/ThreadName.cpp
     Core/Base/ThreadName.h
+    Core/Base/UnitOfWork.h
     Core/Base/Utf8.cpp
     Core/Base/Utf8.h
+    Core/Base/Work.h
 )
 target_include_directories(Base PUBLIC ${CORE_DIR})
 target_link_libraries(Base PUBLIC dbghelp) # MiniDumpWriteDump(CrashDump)
@@ -114,6 +116,7 @@ add_executable(BaseTests
     Core/Base/Tests/RuidTest.cpp
     Core/Base/Tests/StrongIdTest.cpp
     Core/Base/Tests/ThreadNameTest.cpp
+    Core/Base/Tests/UnitOfWorkTest.cpp
 )
 target_link_libraries(BaseTests PRIVATE Base GTest::gtest_main)
 # C# 테스트와 같이 쓰는 정답 파일 위치(저장소 최상위 testdata/)
