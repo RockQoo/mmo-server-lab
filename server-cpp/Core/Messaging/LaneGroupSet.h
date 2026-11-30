@@ -14,12 +14,16 @@ namespace Messaging
     // 프로세스의 그룹(LaneGroup)을 종류(LaneGroupKind)마다 하나씩 들고 있는다. 서버 앱이 하나 만들어 참조로
     // 넘긴다(전역 하나로 두지 않는다: 시험에서 서버 여러 개를 한 프로세스에 띄울 수 있게).
     //
-    //     LaneGroupSet groups;
-    //     groups.Add(LaneGroupKind::Network, 2);
-    //     groups.Add(LaneGroupKind::Basic, 4);
+    //     LaneGroupSet groups(8);                      // 일꾼 8개(풀 Lane 이 같이 쓴다)
+    //     groups.AddPooled(LaneGroupKind::Network, 8); // 서버 기본: 풀 Lane
+    //     groups.AddPooled(LaneGroupKind::Basic, 8);
+    //     groups.Add(LaneGroupKind::Tick, 4);          // 스레드 = Lane 이어야 하는 그룹만 전용 스레드
     //     (void)groups.Get(LaneGroupKind::Basic).LaneFor(playerId).Post([] { ... });
     //     ...
     //     groups.Stop(); // 선언 순서대로 멈춘다(소멸자도 부른다)
+    //
+    // 서버 기본이 풀 Lane 인 이유: 그룹 사이로 넘길 때 자는 스레드를 깨우지 않아 basic 에코 +13~25%(2026-11-30 검증,
+    // performance.html 사례 17).
     //
     // 스레드 규칙: Add 는 시작할 때 한 스레드에서만(다른 스레드가 Find·Get 하기 전에). 그 뒤 Find·Get 은 어느
     // 스레드에서든(읽기만 한다). Stop 은 Lane 스레드 밖에서. 여러 스레드가 동시에 불러도 되고, 각자 모두 멈출

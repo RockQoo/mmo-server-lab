@@ -2,7 +2,7 @@
 // 고른다. EchoClient(C++·C#)가 부하를 건다. 2초마다 연결 수와 프로세스 메모리(working set)를 찍는다(④).
 // C# server-cs/Tools/EchoServer 와 같은 역할. A·C 비교가 끝나 진 쪽을 지울 때 --session 도 없앤다.
 //
-//     EchoServer --port 7000 --session A|C --threads 8 [--lanes 8] [--mode basic|direct] [--basic 8] [--pool 0]
+//     EchoServer --port 7000 --session A|C --threads 8 [--lanes 8] [--mode basic|direct] [--basic 8] [--pool 8]
 //
 // A안은 Network 그룹 구조(docs/journal/network-group.html)다: IOCP 스레드 --threads 개는 완료만 꺼내 넘기고, 받기·에코·
 // 보내기는 세션의 Network Lane(--lanes 개, 키 = 접속 순번)에서 돈다. C안은 아직 IOCP 스레드에서 다 한다.
@@ -11,6 +11,9 @@
 //                       넘긴다. Basic Lane 이 답을 만들어 Send(송신 버퍼에 적재) → Network Lane 이 모아 WSASend. 끊김
 //                       정리도 Basic.
 //   --mode direct:      비교용. OnPacket(Network Lane) 안에서 바로 답한다.
+//   --pool 8(기본):     Network·Basic Lane 이 일꾼 8개(WorkerPool)를 같이 쓰는 풀 Lane(2026-11-30 검증,
+//   performance.html
+//                       사례 17: basic +13~25%). --pool 0 은 비교용 이전 방식(Lane 마다 전용 스레드).
 
 #include <array>
 #include <atomic>
@@ -49,10 +52,10 @@ namespace
         uint16_t port{7000};
         char session{'A'};
         uint32_t threads{8};
-        uint32_t lanes{8}; // A안 Network Lane 수
-        uint32_t basic{8}; // A안 basic 모드 Basic Lane 수
-        uint32_t pool{};   // A안: 0 이면 Lane 마다 전용 스레드, N 이면 Network·Basic 이 일꾼 N 개를 같이 쓰는 풀 Lane
-        bool direct{};     // A안 direct 모드(OnPacket 에서 바로 답)
+        uint32_t lanes{8};          // A안 Network Lane 수
+        uint32_t basic{8};          // A안 basic 모드 Basic Lane 수
+        uint32_t pool{8};           // A안 풀 Lane 일꾼 수. 0 이면 Lane 마다 전용 스레드(비교용)
+        bool direct{};              // A안 direct 모드(OnPacket 에서 바로 답)
         uint32_t maxSessions{4096}; // C안 슬롯 수
     };
 
@@ -230,8 +233,9 @@ namespace
 int main(const int32_t argc, char** argv)
 {
     const auto options = ParseOptions(argc, argv);
-    std::printf("C++ EchoServer session=%c mode=%s threads=%u lanes=%u basic=%u port=%u\n", options.session,
-                options.direct ? "direct" : "basic", options.threads, options.lanes, options.basic, options.port);
+    std::printf("C++ EchoServer session=%c mode=%s threads=%u lanes=%u basic=%u pool=%u port=%u\n", options.session,
+                options.direct ? "direct" : "basic", options.threads, options.lanes, options.basic, options.pool,
+                options.port);
 
     if (options.session == 'C')
     {
