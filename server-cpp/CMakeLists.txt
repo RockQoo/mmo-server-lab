@@ -230,6 +230,8 @@ add_library(Network STATIC
     Core/Network/IocpCore.cpp
     Core/Network/IocpCore.h
     Core/Network/IoEngine.h
+    Core/Network/Connector.cpp
+    Core/Network/Connector.h
     Core/Network/Listener.cpp
     Core/Network/Listener.h
     Core/Network/PacketDispatcher.cpp
@@ -247,10 +249,11 @@ add_library(Network STATIC
     Core/Network/Socket.cpp
     Core/Network/Socket.h
 )
-target_link_libraries(Network PUBLIC Base Messaging PRIVATE ntdll ws2_32) # ntdll: RtlNtStatusToDosError(완료 결과 → 오류 번호), ws2_32: Winsock
+target_link_libraries(Network PUBLIC Base Messaging Scheduling PRIVATE ntdll ws2_32) # ntdll: RtlNtStatusToDosError(완료 결과 → 오류 번호), ws2_32: Winsock
 set_target_properties(Network PROPERTIES FOLDER Core/Network)
 
 add_executable(NetworkTests
+    Core/Network/Tests/ConnectorTest.cpp
     Core/Network/Tests/IocpCoreTest.cpp
     Core/Network/Tests/ListenerTest.cpp
     Core/Network/Tests/PacketDispatcherTest.cpp
