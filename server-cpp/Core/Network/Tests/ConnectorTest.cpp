@@ -147,4 +147,7 @@ TEST(Connector, RejectsInvalidAddressAndPort)
     Scheduling::Scheduler scheduler("TestScheduler");
     EXPECT_FALSE(Connector::Start(engine, scheduler, lane, "not-an-ip", 7000, [](Socket) {}).has_value());
     EXPECT_FALSE(Connector::Start(engine, scheduler, lane, "127.0.0.1", 0, [](Socket) {}).has_value());
+    EXPECT_FALSE(Connector::Start(
+                     engine, scheduler, lane, "127.0.0.1", 7000, [](Socket) {}, Connector::Duration::zero())
+                     .has_value()); // Codex 리뷰 R2
 }

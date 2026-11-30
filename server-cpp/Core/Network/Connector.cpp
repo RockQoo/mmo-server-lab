@@ -88,6 +88,11 @@ namespace Network
         {
             return std::unexpected(std::string{"port must not be 0"});
         }
+        if (retryInterval <= Duration::zero())
+        {
+            // 0 이하면 쉬지 않고 다시 시도해 장애 중 CPU 를 태운다(Codex 리뷰 R2)
+            return std::unexpected(std::string{"retryInterval must be greater than 0"});
+        }
         // 생성자가 private 이라 make_unique 를 쓸 수 없다
         auto connector = std::unique_ptr<Connector>(
             new Connector(engine, scheduler, retryLane, std::move(onConnected), retryInterval));
@@ -240,7 +245,10 @@ namespace Network
 
     void Connector::Stop()
     {
-        ASSERT(!_retryLane.IsInLane(), "Connector::Stop 을 retryLane 에서 부름(자기를 기다린다)");
+        // retryLane 안이나, 풀 Lane 이면 같은 풀의 일꾼에서 부르면 예약한 다시 시도를 돌릴 스레드가 없어 교착한다(Codex
+        // 리뷰 R1, Lane::Stop 과 같은 이유)
+        ASSERT(_retryLane.CanWaitFromHere(),
+               "Connector::Stop 을 retryLane 이나 같은 풀의 일꾼에서 부름(자기를 기다린다)");
         Scheduling::TimerId retryId{};
         {
             const std::scoped_lock lock{_mutex};

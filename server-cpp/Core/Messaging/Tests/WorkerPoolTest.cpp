@@ -183,3 +183,31 @@ TEST(WorkerPool, IdlePoolRunsBurstOfLanesInParallel)
     }
     EXPECT_EQ(met.load(), Lanes);
 }
+
+// 기다려도 되는 곳: 같은 풀의 다른 Lane 안에서는 false(그 Lane 을 기다리면 교착할 수 있다), 다른 풀·전용 Lane·바깥은
+// true
+TEST(WorkerPool, CanWaitFromHereIsFalseInSamePool)
+{
+    WorkerPool pool("Test", 1);
+    WorkerPool otherPool("Other", 1);
+    {
+        Lane target("Target", pool);
+        Lane samePool("Same", pool);
+        Lane otherPooled("OtherPooled", otherPool);
+        Lane dedicated("Dedicated");
+        EXPECT_TRUE(target.CanWaitFromHere());
+
+        const auto askFrom = [&target](Lane& from)
+        {
+            std::promise<bool> answer;
+            auto future = answer.get_future();
+            EXPECT_TRUE(from.Post([&] { answer.set_value(target.CanWaitFromHere()); }));
+            EXPECT_EQ(future.wait_for(std::chrono::seconds{5}), std::future_status::ready);
+            return future.get();
+        };
+        EXPECT_FALSE(askFrom(target));
+        EXPECT_FALSE(askFrom(samePool));
+        EXPECT_TRUE(askFrom(otherPooled));
+        EXPECT_TRUE(askFrom(dedicated));
+    }
+}

@@ -103,5 +103,8 @@ public class ConnectorTest
         Assert.Throws<ArgumentOutOfRangeException>(() => Connector.Start("127.0.0.1", 0, socket => socket.Dispose()));
         Assert.Throws<ArgumentOutOfRangeException>(
             () => Connector.Start("127.0.0.1", 7000, socket => socket.Dispose(), TimeSpan.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => Connector.Start("127.0.0.1", 7000, socket => socket.Dispose(), TimeSpan.FromDays(50))); // R4
+        Assert.Throws<ArgumentException>(() => Connector.Start("::1", 7000, socket => socket.Dispose())); // R3
     }
 }

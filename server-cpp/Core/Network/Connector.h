@@ -31,8 +31,10 @@
 //   - IoEngine, Scheduler, retryLane 은 Connector 보다 오래 산다(Connector 를 먼저 멈춘다).
 //   - Stop(소멸자)은 걸어 둔 연결과 예약한 다시 시도가 모두 끝날 때까지 기다린다. 예약한 다시 시도는 취소해도 시각이
 //     될 때 치워지므로 최대 retryInterval 만큼 기다릴 수 있다.
-//   - Stop 은 onConnected 안(IOCP 스레드)이나 retryLane 에서 부르면 안 된다(자기를 기다리게 된다).
-//   - 주소는 IPv4 문자열만(Listener 와 같다). DNS 이름은 막히는 호출이라 필요해지면 넣는다.
+//   - Stop 은 onConnected 안(IOCP 스레드)이나 retryLane, retryLane 이 풀 Lane 이면 같은 풀의 일꾼에서 부르면 안 된다
+//     (자기를 기다리게 된다. ASSERT).
+//   - 주소는 IPv4 문자열만(Listener 와 같다). DNS 이름은 막히는 호출이라 필요해지면 넣는다. retryInterval 은 0 보다
+//   크다.
 namespace Network
 {
     class Connector

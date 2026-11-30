@@ -66,6 +66,11 @@ namespace Messaging
         // 지금 이 코드가 이 Lane 스레드에서 도는가. "이 데이터는 이 Lane에서만" 확인(ASSERT)에 쓴다.
         [[nodiscard]] bool IsInLane() const noexcept;
 
+        // 지금 이 코드에서 이 Lane 의 일이 끝나기를 기다려도 되는가. 이 Lane 안이거나, 풀 Lane 인데 같은 풀의 일꾼
+        // 안이면 false(기다리는 동안 그 일을 돌릴 스레드가 없어 교착할 수 있다: 일꾼이 하나면 반드시). 이 Lane 에 넣은
+        // 일을 기다리는 함수(Connector::Stop 등)가 ASSERT 에 쓴다.
+        [[nodiscard]] bool CanWaitFromHere() const noexcept;
+
     private:
         friend class WorkerPool;
 

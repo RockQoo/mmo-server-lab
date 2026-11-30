@@ -21,6 +21,8 @@ namespace Network;
 // 자기 루프를 기다리게 된다(C++ 의 "onConnected 안에서 Stop 금지"와 같다).
 public sealed class Connector : IAsyncDisposable
 {
+    private static readonly TimeSpan s_maxRetryInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     private readonly CancellationTokenSource _closing = new();
     private readonly IPEndPoint _remote;
     private readonly Action<Socket> _onConnected;
@@ -50,7 +52,15 @@ public sealed class Connector : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfGreaterThan(port, IPEndPoint.MaxPort);
         var interval = retryInterval ?? DefaultRetryInterval;
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(interval, TimeSpan.Zero);
-        return new Connector(new IPEndPoint(IPAddress.Parse(address), port), onConnected, interval);
+        // Task.Delay 가 받는 상한. 넘으면 첫 실패 뒤 Delay 가 던져 루프가 죽는다(Codex 리뷰 R4)
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(interval, s_maxRetryInterval);
+        var ip = IPAddress.Parse(address);
+        // Parse 는 IPv6 도 받는다. IPv4 소켓에 IPv6 끝점을 넘기면 다시 시도 밖의 예외로 루프가 죽는다(Codex 리뷰 R3)
+        if (ip.AddressFamily != AddressFamily.InterNetwork)
+        {
+            throw new ArgumentException($"not an IPv4 address: '{address}'", nameof(address));
+        }
+        return new Connector(new IPEndPoint(ip, port), onConnected, interval);
     }
 
     public async ValueTask DisposeAsync()

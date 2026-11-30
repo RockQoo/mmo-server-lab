@@ -120,6 +120,11 @@ namespace Messaging
         return t_currentLane == this;
     }
 
+    bool Lane::CanWaitFromHere() const noexcept
+    {
+        return !IsInLane() && (_pool == nullptr || !_pool->IsInWorker());
+    }
+
     void Lane::RunBatch()
     {
         {
