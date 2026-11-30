@@ -164,6 +164,7 @@ td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-n
 <li><a href="#c14">크래시 덤프: 덤프 전용 스레드가 쓴다</a></li>
 <li><a href="#c15">타이머 자료구조: TimerHeap vs TimerWheel</a></li>
 <li><a href="#c16">카운터 하나를 여러 스레드가 올리면 느려졌다 → 칸 나누기</a></li>
+<li><a href="#c17">Basic Lane 으로 넘기자 C++ 이 C# 보다 느려졌다 → 풀 Lane 으로 C# 을 넘음</a></li>
 <li><a href="#plan">앞으로 할 것 A~I</a></li>
 <li><a href="#talk">면접용 정리</a></li>
 </ol>
@@ -828,6 +829,88 @@ static Action ToJob(Action&lt;Envelope&gt; h, Envelope e)
 <p class="talk"><b>30초 답변.</b> 서버 지표 카운터를 atomic 하나로 두니 스레드를 늘릴수록 오히려 느려졌습니다. 16스레드에서 1스레드의 절반이었습니다. 원인은 같은 캐시 줄을 여러 코어가 번갈아 가져가는 것이라, 캐시 줄마다 띄운 칸 16개에 나눠 더하고 읽을 때 합치게 바꿨습니다. C++은 스레드마다 정한 칸, C#은 BCL의 현재 CPU 번호로 칸을 골라 16스레드에서 C++ 25배, C# 15배가 됐습니다. 읽기는 10초에 한 번이라 합치는 비용은 무시할 만하고, 대신 카운터 하나에 1KB를 씁니다.</p>
 </div>
 
+<!-- ===================== 사례 17 ===================== -->
+<h2 id="c17">17. Basic Lane 으로 넘기자 C++ 이 C# 보다 느려졌다 → 풀 Lane 으로 C# 을 넘음</h2>
+<div class="card">
+<div class="case-head"><h3>고치지 않고 세기: 문맥 전환 → 원인은 "넘길 때 자는 스레드 깨우기" → Lane 을 스레드에서 뗌(<code>WorkerPool</code>)</h3><span class="date">2026-11-30 · <code>Messaging/WorkerPool</code>, <code>Lane(name, pool)</code>, <code>LaneGroupSet::AddPooled</code>, <code>Tools/EchoServer --pool</code> · 커밋 <code>d9102a4</code>, <code>d032897</code>, <code>11e5f97</code> · 자세히: <a href="network-group.html">network-group.html</a></span></div>
+<div class="steps">
+<div class="step s1"><b>증상</b>에코 서버를 설계대로 Network → PacketDispatcher → Basic → Network 로 돌게 하자 C++ 은 바로 답할 때보다 <strong>-21~24%</strong>(273만 → 208만/초), C# 은 -2% 였다. C++ 이 C# basic(231만)보다 느려졌고, 같은 처리량에서 CPU 를 17% 더 썼다</div>
+<div class="step s2"><b>원인</b>고치지 않고 셌다. 에코 하나당 문맥 전환 C++ 0.12 → <strong>0.28(2.3배)</strong>, C# 0.10 → 0.11. 같은 Dispatcher 경로에서 받는 Lane 만 바꿔 가르니 복사·Post 값 -5%, <strong>다른 스레드로 넘기며 깨우는 값 -19%(손실의 약 90%)</strong>. Lane 마다 전용 스레드(18개)라 Basic Lane 은 깨어난 뒤 75% 가 바로 다시 잠들었다</div>
+<div class="step s3"><b>해결</b>Lane 을 스레드에서 뗐다. 일꾼 8개(<code>WorkerPool</code>) + "할 일 있는 Lane" 줄: 일이 생긴 Lane 이 줄에 서고 깨어 있는 일꾼이 꺼내 묶음으로 처리한다. 같은 Lane 은 한 번에 일꾼 하나라 순서·락 없음은 그대로. 깨우기는 돌며 기다리는 일꾼이 없을 때만</div>
+<div class="step s4"><b>결과</b>64x8 <strong>218.8 → 257.9만/초(+17.9%)</strong>, 1000x8 236.5 → 268.1만(+13.4%), 1x1 2.51 → 3.13만(+24.5%). 세 부하 모두 C# 을 넘었다(+8~17%). 서버 CPU 는 같다. p99 는 줄었지만(64x8 1.07 → 0.81ms) 아직 C#(0.38ms)의 약 2배</div>
+</div>
+<div class="diagram">
+<svg viewBox="0 0 900 230" role="img" aria-label="이전: Lane 마다 전용 스레드라 넘길 때 자는 스레드를 깨운다. 이후: 일꾼 8개가 할 일 있는 Lane 줄에서 꺼내 처리한다">
+<text class="d-t" x="20" y="22" font-weight="600">이전: Lane 1개 = 스레드 1개 (Network 8 + Basic 8 + IOCP 2 = 18개)</text>
+<rect class="d-box" x="20" y="40" width="150" height="36" rx="6"/><text class="d-t" x="95" y="63" text-anchor="middle">Network-0 스레드</text>
+<rect class="d-box" x="20" y="86" width="150" height="36" rx="6"/><text class="d-t" x="95" y="109" text-anchor="middle">Network-1 스레드</text>
+<rect class="d-box" x="290" y="40" width="150" height="36" rx="6" stroke-dasharray="5 4"/><text class="d-m" x="365" y="63" text-anchor="middle">Basic-3 스레드 (잠)</text>
+<rect class="d-box" x="290" y="86" width="150" height="36" rx="6" stroke-dasharray="5 4"/><text class="d-m" x="365" y="109" text-anchor="middle">Basic-5 스레드 (잠)</text>
+<path class="d-hot" d="M170,58 L286,58"/><text class="d-wt" x="228" y="50" text-anchor="middle">Post + 깨우기</text>
+<text class="d-m" x="20" y="148">· Basic Lane 이 깨어난 뒤 75% 는 일이 바로 바닥나 다시 잠</text>
+<text class="d-m" x="20" y="166">· 에코 하나당 문맥 전환 0.12 → 0.28</text>
+<text class="d-m" x="20" y="184">· 스레드 18개 + 클라이언트가 논리 16코어를 나눠 씀</text>
+<text class="d-t" x="480" y="22" font-weight="600">이후: 일꾼 8개 + 스레드 없는 Lane 16개</text>
+<text class="d-m" x="480" y="46">할 일 있는 Lane 줄</text>
+<rect class="d-box" x="480" y="54" width="100" height="32" rx="6"/><text class="d-t" x="530" y="75" text-anchor="middle">Network-0</text>
+<rect class="d-cpp" x="590" y="54" width="100" height="32" rx="6"/><text class="d-t" x="640" y="75" text-anchor="middle">Basic-3</text>
+<rect class="d-box" x="700" y="54" width="100" height="32" rx="6"/><text class="d-t" x="750" y="75" text-anchor="middle">Network-5</text>
+<text class="d-m" x="815" y="75">…</text>
+<path class="d-line" d="M640,88 L640,118"/><text class="d-m" x="650" y="108">비어 있는 일꾼이 꺼내 묶음 처리</text>
+<rect class="d-ok" x="480" y="122" width="400" height="36" rx="8"/><text class="d-t" x="680" y="145" text-anchor="middle">일꾼 0 · 일꾼 1 · … · 일꾼 7 (WorkerPool)</text>
+<text class="d-m" x="480" y="184">· 같은 Lane 은 한 번에 일꾼 하나 → 순서·락 없음 그대로</text>
+<text class="d-m" x="480" y="202">· C#(스레드 풀 + Channel), asio(io_context + strand)와 같은 모양</text>
+</svg>
+</div>
+<div class="diagram">
+<svg viewBox="0 0 700 270" role="img" aria-label="이전을 100 으로 둔 처리량. 1x1 이후 124.5 C# 106.4, 64x8 이후 117.9 C# 105.5, 1000x8 이후 113.4 C# 105.3">
+<text class="d-t" x="20" y="20" font-weight="600">처리량(이전 = 100, 높을수록 좋음)</text>
+<line class="d-axis" x1="70" y1="220" x2="680" y2="220"/>
+<line class="d-axis" x1="70" y1="150.8" x2="680" y2="150.8" stroke-dasharray="2 4"/><text class="d-m" x="62" y="155" text-anchor="end">50</text>
+<line class="d-axis" x1="70" y1="81.5" x2="680" y2="81.5" stroke-dasharray="2 4"/><text class="d-m" x="62" y="86" text-anchor="end">100</text>
+<text class="d-m" x="62" y="224" text-anchor="end">0</text>
+<rect class="d-box" x="101" y="81.5" width="40" height="138.5"/><rect class="d-cpp" x="147" y="47.6" width="40" height="172.4"/><rect class="d-cs" x="193" y="72.7" width="40" height="147.3"/>
+<text class="d-ct" x="167" y="41" text-anchor="middle">+24.5%</text>
+<text class="d-t" x="167" y="242" text-anchor="middle">1x1</text>
+<rect class="d-box" x="311" y="81.5" width="40" height="138.5"/><rect class="d-cpp" x="357" y="56.8" width="40" height="163.2"/><rect class="d-cs" x="403" y="73.9" width="40" height="146.1"/>
+<text class="d-ct" x="377" y="50" text-anchor="middle">+17.9%</text>
+<text class="d-t" x="377" y="242" text-anchor="middle">64x8</text>
+<rect class="d-box" x="521" y="81.5" width="40" height="138.5"/><rect class="d-cpp" x="567" y="63.0" width="40" height="157.0"/><rect class="d-cs" x="613" y="74.2" width="40" height="145.8"/>
+<text class="d-ct" x="587" y="56" text-anchor="middle">+13.4%</text>
+<text class="d-t" x="587" y="242" text-anchor="middle">1000x8</text>
+<rect class="d-box" x="80" y="256" width="14" height="10"/><text class="d-m" x="100" y="265">이전(Lane 마다 전용 스레드)</text>
+<rect class="d-cpp" x="270" y="256" width="14" height="10"/><text class="d-m" x="290" y="265">이후(풀 Lane, 일꾼 8)</text>
+<rect class="d-cs" x="440" y="256" width="14" height="10"/><text class="d-m" x="460" y="265">C# basic</text>
+</svg>
+</div>
+<div class="diagram">
+<svg viewBox="0 0 700 200" role="img" aria-label="64x8 에코 처리량: 바로 답 272.6만, 같은 스레드로 넘김 258.6만, 다른 스레드로 넘김 207.9만, 이후 풀 Lane 257.9만">
+<text class="d-t" x="20" y="20" font-weight="600">원인 가르기: 같은 Dispatcher 경로에서 받는 Lane 만 바꿈(64x8, 만/초)</text>
+<text class="d-t" x="190" y="50" text-anchor="end">바로 답(direct)</text><rect class="d-box" x="200" y="34" width="381.6" height="24"/><text class="d-t" x="588" y="51">272.6</text>
+<text class="d-t" x="190" y="90" text-anchor="end">같은 스레드로 넘김</text><text class="d-m" x="190" y="104" text-anchor="end">복사·람다·Post: -5%</text><rect class="d-box" x="200" y="74" width="362" height="24"/><text class="d-t" x="569" y="91">258.6</text>
+<text class="d-t" x="190" y="130" text-anchor="end">다른 스레드로 넘김</text><text class="d-m" x="190" y="144" text-anchor="end">+ 깨우기: -19%</text><rect class="d-warn" x="200" y="114" width="291" height="24"/><text class="d-wt" x="498" y="131">207.9 (이전)</text>
+<text class="d-t" x="190" y="170" text-anchor="end">풀 Lane(일꾼 8)</text><rect class="d-cpp" x="200" y="154" width="361" height="24"/><text class="d-ct" x="568" y="171">257.9 (이후)</text>
+</svg>
+</div>
+<div class="table-wrap"><table>
+<tr><th>basic 모드, C# 클라이언트 64B, 3회 평균</th><th class="num">1x1</th><th class="num">64x8</th><th class="num">1000x8</th><th class="num">p99 64x8</th><th class="num">p99 1000x8</th></tr>
+<tr><td>이전: Lane 마다 전용 스레드</td><td class="num">2.51만</td><td class="num">218.8만</td><td class="num">236.5만</td><td class="num">1.07ms</td><td class="num">21.3ms</td></tr>
+<tr><td>이후: 풀 Lane, 일꾼 8</td><td class="num"><strong>3.13만</strong></td><td class="num"><strong>257.9만</strong></td><td class="num"><strong>268.1만</strong></td><td class="num">0.81ms</td><td class="num">12.4ms</td></tr>
+<tr><td>C# basic(스레드 풀 + Channel)</td><td class="num">2.67만</td><td class="num">230.9만</td><td class="num">249.0만</td><td class="num">0.38ms</td><td class="num">8.1ms</td></tr>
+<tr><td class="muted">일꾼 수 바꿔 보기(64x8): 4 / 6 / 8 / 12 / 16</td><td class="num muted" colspan="5">90~95만 / 203~219만 / <strong>244~266만</strong> / 206~216만 / 189~204만</td></tr>
+<tr><td class="muted">해 봤지만 버린 것: Lane 안 재우기(계속 돌기, 64x8)</td><td class="num muted" colspan="5">8+8: 128~151만, p99 7~9ms(코어 다툼) · 5+5: 195~197만(지금보다 낮음), CPU 1.6~2배</td></tr>
+</table></div>
+<ul>
+<li><b>어떻게 찾았나:</b> 고치기 전에 셌다. ① 에코 하나당 문맥 전환(Windows 성능 카운터) ② Lane 이 한 번 깨어날 때 처리하는 일 수(임시 카운터) ③ Dispatcher 경로는 그대로 두고 받는 Lane 만 자기 Network Lane 으로 바꾼 갈라 보기. ③에서 늘어난 CPU(+1.0µs/에코)를 늘어난 문맥 전환(0.16/에코)으로 나누면 깨우기 한 번에 약 6µs(계산값, 깨우는 쪽·깨는 쪽·캐시 미스 합)다.</li>
+<li><b>왜 C# 은 괜찮았나:</b> C# Lane 은 <code>Channel</code> 읽기 루프가 스레드 풀에서 돈다. 스레드에 묶이지 않아 이미 깨어 있는 스레드가 이어받으므로 basic 으로 바꿔도 문맥 전환이 거의 늘지 않았다(측정). 풀 스레드가 잠들기 전에 잠깐 도는 것이 이유로 보인다(추측, 프로파일의 <code>SpinWait</code> 1.8% 가 근거 하나).</li>
+<li><b>안 재우기(계속 돌기)는 왜 안 됐나:</b> 스레드가 코어보다 적으면(5+5) +31% 였지만, 18개가 돌면 일할 스레드의 코어를 뺏어 -30%·p99 6배가 됐다. 전용 스레드 구조에서는 줄이면 처리 용량이 모자라고 늘리면 코어를 다퉈 C# 에 닿지 못했다 → 스레드 수와 Lane 수를 떼어야 했다.</li>
+<li><b>잃은 것:</b> 스레드 이름이 Lane 이 아니다(덤프에 <code>Worker-3</code>). 같은 Lane 이 다른 일꾼에서 이어 돌므로 Lane 상태를 <code>thread_local</code> 에 두면 안 된다(일 하나 안의 임시값만). 풀 Lane 의 <code>Stop</code> 은 일꾼 밖에서만(ASSERT). 데이터가 코어를 옮겨 다닐 수 있다(재 보니 이득이 더 컸다). 1x1 에서 잠들기 전 도는 값만큼 CPU 를 더 쓴다(4초 → 7초, 같은 시간 누적). 그래서 전용 스레드 Lane 도 남겨 그룹마다 고른다(존 틱처럼 스레드 = Lane 이어야 하는 곳).</li>
+<li><b>바로잡음:</b> ① 처음에는 "넘기기 횟수(C++ 2번, C# 1번)"가 차이라고 봤다 → 횟수보다 한 번 넘길 때 자는 스레드를 깨우는 값이었다. ② "할당이 원인일 가능성이 크다"고 봤다 → 프로파일에서 힙은 5% 였다. ③ <a href="#c11">사례 11</a>·면접 표의 "Lane = 전용 스레드" → Lane 이 보장하는 것은 "같은 ID 는 순서대로, 한 번에 하나"이고, 스레드는 전용과 풀 중에서 고른다.</li>
+<li class="muted">같은 PC(Ryzen 7 9800X3D, 물리 8코어·논리 16)에서 클라이언트도 같이 돈다. 2026-11-30, release, IOCP 스레드 2, Network 8 + Basic 8 Lane, 4초 × 3회. p99 는 같은 PC 에서 클라이언트 영향을 떼기 어려워 BotServer·다른 PC 때 다시 잰다(앞으로 할 것 F).</li>
+</ul>
+<p class="talk"><b>30초 답변.</b> 패킷을 Network Lane 에서 Basic Lane 으로 넘기게 하자 C++ 처리량이 20% 넘게 떨어져 C# 보다 느려졌습니다. 고치기 전에 셌더니 에코 하나당 문맥 전환이 2.3배였고, 받는 Lane 만 바꿔 가르니 손실의 90% 가 "다른 스레드로 넘길 때 자고 있는 스레드를 깨우는 값"이었습니다. Lane 마다 전용 스레드라 생긴 문제여서, Lane 을 스레드에서 떼고 일꾼 8개가 할 일 있는 Lane 을 꺼내 처리하게 바꿨습니다. 같은 Lane 은 한 번에 하나라 순서와 락 없음은 그대로이고, 처리량이 13~25% 올라 C# 을 넘었습니다. 대신 스레드 이름으로 Lane 을 알 수 없고 thread_local 을 Lane 상태로 쓰면 안 됩니다.</p>
+</div>
+
 <!-- ===================== 계획 ===================== -->
 <h2 id="plan">앞으로 할 것</h2>
 
@@ -1055,6 +1138,7 @@ static Action ToJob(Action&lt;Envelope&gt; h, Envelope e)
 <tr><td>측정을 어떻게 믿나(틀 문제)</td><td>10</td><td>C# 첫 측정이 4배 느려 원인을 찾으니 벤치의 호출 모양(제네릭 공유 코드, 값을 돌려주는 도우미)이었다. 틀을 고치고 전후를 같은 틀로 다시 쟀다</td></tr>
 <tr><td>서버 크래시를 어떻게 조사하나</td><td>14</td><td>덤프 전용 스레드가 크래시 스레드 대신 덤프를 쓴다(스택 오버플로에도). 다른 스레드의 terminate는 SIGABRT로 잡는다. 살아 있는 서버는 수동 덤프</td></tr>
 <tr><td>자료구조를 어떻게 골랐나</td><td>15</td><td>빠른 쪽(타이머 휠, 2~3배)이 아니라 틱 예산 안에서 단순하고 결과가 늘 같은 쪽(힙). 10만 개 존에서 틱당 75µs라 병목이 아님을 재서 정했다</td></tr>
+<tr><td>느린 원인을 어떻게 찾았나(추측 말고 세기)</td><td>17</td><td>고치기 전에 셌다: 에코 하나당 문맥 전환, Lane 이 깨어날 때 일 수, 경로는 그대로 두고 받는 Lane 만 바꾼 갈라 보기. 손실의 90% 가 "자는 스레드 깨우기"라 Lane 을 스레드에서 뗐다(스레드 풀 + 순서 줄, strand·액터와 같은 모양)</td></tr>
 <tr><td>틀린 가정을 어떻게 바로잡았나</td><td>8</td><td>"C#은 lock-free라 빠르다"고 적었다가 .NET 소스를 직접 읽고 바로잡았다. 추측은 소스나 측정으로 확인한다</td></tr>
 <tr><td>설계 결정을 어떻게 했나</td><td>3, 7</td><td>후보를 같은 조건으로 재고, 얻은 것·잃은 것·결론이 깨지는 조건을 결정 기록으로 남긴다</td></tr>
 </table></div>
