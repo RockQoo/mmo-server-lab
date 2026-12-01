@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "Messaging/Lane.h"
+#include "Messaging/WorkerPool.h"
 
 using Messaging::Lane;
 
@@ -183,4 +184,76 @@ TEST(LaneDeathTest, StopFromOwnThreadCrashes)
             lane.Stop();
         },
         "own thread");
+}
+
+namespace
+{
+    // 리뷰 G19: 두 스레드가 번갈아 넣는다. 앞 Post 가 돌아온 것을 신호로 다음 스레드가 넣으므로, Lane 이 Post 가 끝난
+    // 순서대로 돌리면 0, 1, 2 ... 순서로 돈다(결정 003: 넣은 스레드가 달라도 그 순서). 첫 일이 Lane 을 막아 두어 일이
+    // 줄에 쌓인 상태에서 섞인다. 돈 순서를 돌려준다.
+    std::vector<int32_t> PostAlternatelyFromTwoThreads(Lane& lane, const int32_t total)
+    {
+        std::vector<int32_t> seen; // Lane 의 일만 쓴다. Stop 뒤에 읽는다
+        seen.reserve(static_cast<std::size_t>(total));
+        std::promise<void> gate;
+        auto opened = gate.get_future().share();
+        EXPECT_TRUE(lane.Post([opened] { opened.wait(); }));
+        std::atomic<int32_t> turn{0}; // 다음에 넣을 순번. 짝수는 생산자 0, 홀수는 생산자 1
+        std::atomic<bool> allPosted{true};
+        {
+            std::vector<std::jthread> producers;
+            for (auto p = int32_t{0}; p < 2; ++p)
+            {
+                producers.emplace_back(
+                    [&, p]
+                    {
+                        for (auto n = p; n < total; n += 2)
+                        {
+                            while (turn.load(std::memory_order_acquire) != n)
+                            {
+                                std::this_thread::yield();
+                            }
+                            if (!lane.Post([&seen, n] { seen.push_back(n); }))
+                            {
+                                allPosted = false;
+                            }
+                            turn.store(n + 1, std::memory_order_release); // Post 가 돌아온 뒤에 다른 생산자 차례
+                        }
+                    });
+            }
+        } // 생산자 join
+        gate.set_value();
+        lane.Stop();
+        EXPECT_TRUE(allPosted.load());
+        return seen;
+    }
+} // namespace
+
+// 리뷰 G19: 한 생산자의 Post 가 돌아온 뒤 다른 생산자가 넣은 일은 그 뒤에 돈다(전용 스레드 Lane)
+TEST(Lane, KeepsOrderAcrossProducers)
+{
+    constexpr auto Total = int32_t{2000};
+    Lane lane;
+    const auto seen = PostAlternatelyFromTwoThreads(lane, Total);
+
+    ASSERT_EQ(seen.size(), static_cast<std::size_t>(Total));
+    for (auto i = int32_t{0}; i < Total; ++i)
+    {
+        ASSERT_EQ(seen[static_cast<std::size_t>(i)], i);
+    }
+}
+
+// 리뷰 G19: 풀 Lane 도 같다(묶음마다 다른 일꾼에서 돌아도 Post 가 끝난 순서대로)
+TEST(Lane, PooledKeepsOrderAcrossProducers)
+{
+    constexpr auto Total = int32_t{2000};
+    Messaging::WorkerPool pool("Test", 2);
+    Lane lane("Pooled", pool);
+    const auto seen = PostAlternatelyFromTwoThreads(lane, Total);
+
+    ASSERT_EQ(seen.size(), static_cast<std::size_t>(Total));
+    for (auto i = int32_t{0}; i < Total; ++i)
+    {
+        ASSERT_EQ(seen[static_cast<std::size_t>(i)], i);
+    }
 }

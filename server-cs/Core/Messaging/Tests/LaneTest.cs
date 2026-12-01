@@ -82,6 +82,41 @@ public class LaneTest
         }
     }
 
+    // 리뷰 G19: 한 생산자의 TryPost 가 돌아온 뒤 다른 생산자가 넣은 일은 그 뒤에 돈다(넣은 스레드가 달라도
+    // TryPost 가 끝난 순서대로, 결정 003). 두 스레드가 번갈아 넣고, 앞 TryPost 가 돌아온 것을 신호로 다음 스레드가 넣는다.
+    // 첫 일이 Lane 을 막아 두어 일이 줄에 쌓인 상태에서 섞인다.
+    [Fact]
+    public async Task KeepsOrderAcrossProducers()
+    {
+        const int Total = 2000;
+        var seen = new List<int>(Total); // Lane 의 일만 쓴다
+        var lane = new Lane();
+        using var gate = new ManualResetEventSlim(false);
+        Assert.True(lane.TryPost(gate.Wait));
+        var turn = 0; // 다음에 넣을 순번. 짝수는 생산자 0, 홀수는 생산자 1
+        var posted = true;
+
+        await Task.WhenAll(Enumerable.Range(0, 2).Select(p => Task.Run(() =>
+        {
+            for (var n = p; n < Total; n += 2)
+            {
+                var spin = new SpinWait();
+                while (Volatile.Read(ref turn) != n)
+                {
+                    spin.SpinOnce();
+                }
+                var seq = n;
+                posted &= lane.TryPost(() => seen.Add(seq));
+                Volatile.Write(ref turn, n + 1); // TryPost 가 돌아온 뒤에 다른 생산자 차례
+            }
+        }, TestContext.Current.CancellationToken)));
+        gate.Set();
+        await lane.DisposeAsync();
+
+        Assert.True(posted);
+        Assert.Equal(Enumerable.Range(0, Total), seen);
+    }
+
     // 멈출 때 이미 넣은 일은 버리지 않는다.
     [Fact]
     public async Task DisposeRunsRemainingJobs()
