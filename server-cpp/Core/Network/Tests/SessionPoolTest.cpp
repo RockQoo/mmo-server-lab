@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -611,5 +612,127 @@ TEST(SessionPool, SendDisconnectAndPeerCloseRaceNotifiesOnce)
         EXPECT_TRUE(reason == DisconnectReason::Requested || reason == DisconnectReason::Closed ||
                     reason == DisconnectReason::Error || reason == DisconnectReason::SendOverflow)
             << "reason " << static_cast<int32_t>(reason);
+    }
+}
+
+// 용량 1인 풀에서 옛 핸들로 Send·Disconnect 를 계속 부르는 동안 그 자리가 새 연결로 다시 쓰여도, 옛 핸들의 일은 새
+// 연결을 건드리지 못한다(리뷰 G38): 자리를 다시 쓴 것을 본 뒤 시작한 옛 핸들 Send 는 false, 새 연결은 자기 패킷만
+// 받는다, 끝나면 자리가 돌아온다. 회차마다 옛 연결을 끊는 쪽(Disconnect·상대 FIN·상대 RST)을 바꾼다.
+TEST(SessionPool, StaleSendsDuringSlotReuseDoNotReachNewConnection)
+{
+    constexpr auto Rounds = int32_t{100};
+    constexpr auto Senders = int32_t{3};
+    constexpr auto NewPackets = std::size_t{10};
+    Server server{1};
+    auto accepted = std::size_t{0};
+    for (auto round = int32_t{0}; round < Rounds; ++round)
+    {
+        // 옛 연결: 끊김이 겹칠 틈을 넓히려고 받지 않는다
+        auto oldClient = Connect(server.listener->Port());
+        ASSERT_TRUE(WaitUntil([&] { return server.HandleCount() == accepted + 1; })) << "round " << round;
+        ++accepted;
+        const auto oldHandle = *server.HandleAt(accepted - 1);
+        const auto oldPacket = Packet(0x0101, Body({0xAA, static_cast<uint8_t>(round)}));
+
+        std::atomic<bool> stop{};
+        // 시험이 중간에 실패해 stop 을 켜지 못해도 일꾼이 끝나게(future 소멸자가 기다린다)
+        const auto workerDeadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+        const auto keepGoing = [&]
+        { return !stop.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < workerDeadline; };
+        std::atomic<bool> reused{};           // 새 연결이 같은 자리를 받은 것을 본 뒤 켠다
+        std::atomic<uint32_t> lateAccepted{}; // reused 를 본 뒤 시작한 옛 핸들 Send 가 true 를 돌려준 수
+        std::vector<std::future<void>> workers;
+        for (auto i = int32_t{0}; i < Senders; ++i)
+        {
+            workers.push_back(std::async(std::launch::async,
+                                         [&]
+                                         {
+                                             while (keepGoing())
+                                             {
+                                                 const auto afterReuse = reused.load(std::memory_order_acquire);
+                                                 if (server.pool.Send(oldHandle, oldPacket) && afterReuse)
+                                                 {
+                                                     lateAccepted.fetch_add(1, std::memory_order_relaxed);
+                                                 }
+                                             }
+                                         }));
+        }
+        workers.push_back(std::async(std::launch::async,
+                                     [&]
+                                     {
+                                         while (keepGoing())
+                                         {
+                                             static_cast<void>(server.pool.Disconnect(oldHandle));
+                                         }
+                                     }));
+        switch (round % 3)
+        {
+            case 0:
+                static_cast<void>(server.pool.Disconnect(oldHandle));
+                break;
+            case 1:
+                oldClient.Close(); // FIN
+                break;
+            default:
+            {
+                const linger abort{.l_onoff = 1, .l_linger = 0}; // RST
+                setsockopt(static_cast<SOCKET>(oldClient.Native()), SOL_SOCKET, SO_LINGER,
+                           reinterpret_cast<const char*>(&abort), sizeof(abort));
+                oldClient.Close();
+                break;
+            }
+        }
+
+        // 새 연결: 자리가 빌 때까지는 꽉 차서 거절되므로 받힐 때까지 다시 붙는다
+        Socket newClient;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        while (true)
+        {
+            auto rejectedBefore = std::size_t{};
+            {
+                const std::scoped_lock lock{server.mutex};
+                rejectedBefore = server.rejected;
+            }
+            newClient = Connect(server.listener->Port());
+            ASSERT_TRUE(WaitUntil(
+                [&]
+                {
+                    const std::scoped_lock lock{server.mutex};
+                    return server.handles.size() == accepted + 1 || server.rejected != rejectedBefore;
+                }));
+            if (server.HandleCount() == accepted + 1)
+            {
+                break;
+            }
+            ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "slot never freed, round " << round;
+        }
+        ++accepted;
+        const auto newHandle = *server.HandleAt(accepted - 1);
+        ASSERT_EQ(newHandle.index, oldHandle.index);
+        reused.store(true, std::memory_order_release);
+        std::this_thread::sleep_for(std::chrono::milliseconds{20}); // 옛 핸들 호출이 새 연결과 겹치는 시간
+        stop.store(true, std::memory_order_release);
+        for (auto& worker : workers)
+        {
+            ASSERT_EQ(worker.wait_for(std::chrono::seconds{10}), std::future_status::ready);
+        }
+        EXPECT_EQ(lateAccepted.load(), 0u) << "round " << round;
+        EXPECT_TRUE(server.pool.IsConnected(newHandle)) << "round " << round; // 옛 핸들 Disconnect 가 끊지 않았다
+
+        const auto newPacket = Packet(0x0102, Body({0xBB, static_cast<uint8_t>(round)}));
+        for (auto i = std::size_t{}; i < NewPackets; ++i)
+        {
+            ASSERT_TRUE(server.pool.Send(newHandle, newPacket));
+        }
+        const auto bytes = RecvExactly(newClient, NewPackets * newPacket.size());
+        ASSERT_EQ(bytes.size(), NewPackets * newPacket.size()) << "round " << round;
+        for (auto offset = std::size_t{}; offset < bytes.size(); offset += newPacket.size())
+        {
+            ASSERT_TRUE(
+                std::equal(newPacket.begin(), newPacket.end(), bytes.begin() + static_cast<std::ptrdiff_t>(offset)))
+                << "new connection got another packet at " << offset << ", round " << round;
+        }
+        EXPECT_TRUE(server.pool.Disconnect(newHandle));
+        ASSERT_TRUE(WaitUntil([&] { return server.pool.UsedCount() == 0; })) << "round " << round;
     }
 }
