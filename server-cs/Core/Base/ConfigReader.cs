@@ -90,6 +90,7 @@ public static class ConfigReader
     }
 
     // 넣으면 안 되는 값이면 이유, 괜찮으면 null. 컬렉션은 원소까지 본다(list 안 list 포함).
+    // 사전은 값을 원소로 본다(열거하면 KeyValuePair 라 null·무한대가 보이지 않는다, 리뷰 G37).
     private static string? FindProblem(object? value)
     {
         switch (value)
@@ -99,6 +100,8 @@ public static class ConfigReader
                 return "value does not fit (not a finite number)";
             case string:
                 return null;
+            case IDictionary map:
+                return FindProblem(map.Values);
             case IEnumerable items:
                 foreach (var item in items)
                 {

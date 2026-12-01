@@ -124,6 +124,29 @@ public class ConfigReaderTest
         ExpectError("""{ "port": 1, "verbose": false, "tickSeconds": 1, "lanes": [ null ] }""", "lanes");
     }
 
+    [SuppressMessage("Performance", "CA1812", Justification = "System.Text.Json 이 리플렉션으로 만든다")]
+    private sealed class MapConfig
+    {
+        public Dictionary<string, string> Names { get; init; } = [];
+        public Dictionary<string, double> Rates { get; init; } = [];
+    }
+
+    // 리뷰 G37: 사전 값도 컬렉션 원소처럼 null·무한대를 거절한다(원소가 KeyValuePair 라 Value 를 따로 봐야 한다)
+    [Fact]
+    public void DictionaryValueNullOrInfiniteFails()
+    {
+        var ok = ConfigReader.Parse<MapConfig>("""{ "names": { "a": "x" }, "rates": { "a": 1.5 } }""", "test.json");
+        Assert.Equal("x", ok.Names["a"]);
+        Assert.Equal(1.5, ok.Rates["a"]);
+
+        var nullValue = Assert.Throws<InvalidDataException>(
+            () => ConfigReader.Parse<MapConfig>("""{ "names": { "a": null }, "rates": {} }""", "test.json"));
+        Assert.Contains("names", nullValue.Message, StringComparison.Ordinal);
+        var infinite = Assert.Throws<InvalidDataException>(
+            () => ConfigReader.Parse<MapConfig>("""{ "names": {}, "rates": { "a": 1e400 } }""", "test.json"));
+        Assert.Contains("rates", infinite.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void SyntaxErrorAndTrailingCommaFail()
     {
