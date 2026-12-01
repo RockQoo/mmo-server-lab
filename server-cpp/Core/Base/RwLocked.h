@@ -28,81 +28,86 @@ namespace Base
 {
     namespace Detail
     {
-        // 한 스레드에서 겹쳐 잡을 수 있는 RwLocked 수. 이보다 깊으면 ASSERT 로 죽는다.
+        // 한 스레드에서 겹쳐 쥘 수 있는 락 객체 수(같은 RwLocked 를 다시 잡은 것도 센다). 넘으면 ASSERT 로 죽는다.
         inline constexpr int32_t MaxLockDepth{32};
 
         // 스레드 하나가 지금 쥔 RwLocked 락 목록. 범위에 들어가고 나갈 때(RAII) 스택처럼 쌓고 뺀다.
+        // 다시 잡은 락도 칸 하나를 쓴다(실제로 잡지 않았다고 표시). 락 객체는 자기 칸 번호를 들고 있다가 풀 때 넘기고,
+        // 그 칸이 맨 위가 아니면 ASSERT 로 죽는다. 그래서 같은 락을 겹쳐 쥔 채 바깥을 먼저 풀어 mutex 가 실제로 풀리는
+        // 일(안쪽은 계속 값을 만져 다른 스레드와 경쟁)이 없다(Codex 리뷰 R1).
         class RecursionGuard
         {
         public:
-            // nullptr 이면 "이 스레드가 이미 잡은 락이라 다시 잡지 않았다"는 뜻이다. 짝인 UnlockShared·UnlockUnique
-            // 도 nullptr 이면 아무것도 하지 않으므로, 부른 쪽은 받은 값을 들고 있다가 그대로 넘기면 된다.
-            [[nodiscard]] std::shared_mutex* LockShared(std::shared_mutex& mutex)
+            // 칸 번호를 돌려준다. 짝인 Unlock 에 그대로 넘긴다.
+            [[nodiscard]] int32_t LockShared(std::shared_mutex& mutex)
             {
-                for (int32_t i = _top; i >= 0; --i)
+                if (const auto* held = Find(mutex))
                 {
-                    if (_stack.at(static_cast<size_t>(i)).mutex == &mutex)
-                    {
-                        return nullptr;
-                    }
+                    return Push(mutex, held->uniqueLocked, false); // 이미 잡음(읽기든 쓰기든 읽어도 안전하다)
                 }
-                ASSERT(_top + 1 < MaxLockDepth, "RwLocked 를 한 스레드에서 너무 깊게 겹쳐 잡음");
+                const auto slot = Push(mutex, false, true);
                 mutex.lock_shared();
-                _stack.at(static_cast<size_t>(++_top)) = Entry{&mutex, false};
-                return &mutex;
+                return slot;
             }
 
-            [[nodiscard]] std::shared_mutex* LockUnique(std::shared_mutex& mutex)
+            [[nodiscard]] int32_t LockUnique(std::shared_mutex& mutex)
             {
-                for (int32_t i = _top; i >= 0; --i)
+                if (const auto* held = Find(mutex))
                 {
-                    const auto& entry = _stack.at(static_cast<size_t>(i));
-                    if (entry.mutex != &mutex)
-                    {
-                        continue;
-                    }
-                    ASSERT(entry.uniqueLocked, "RwLocked 읽기를 쥔 채 쓰기로 올리기(교착하므로 금지)");
-                    return nullptr;
+                    ASSERT(held->uniqueLocked, "RwLocked 읽기를 쥔 채 쓰기로 올리기(교착하므로 금지)");
+                    return Push(mutex, true, false);
                 }
-                ASSERT(_top + 1 < MaxLockDepth, "RwLocked 를 한 스레드에서 너무 깊게 겹쳐 잡음");
+                const auto slot = Push(mutex, true, true);
                 mutex.lock();
-                _stack.at(static_cast<size_t>(++_top)) = Entry{&mutex, true};
-                return &mutex;
+                return slot;
             }
 
-            void UnlockShared(std::shared_mutex* mutex)
+            void Unlock(const int32_t slot)
             {
-                if (mutex == nullptr)
+                // 잡은 순서의 거꾸로 푼다(RAII). 어긋나면(new 로 만든 락 객체를 먼저 지우기 등) 목록이 틀어진다.
+                ASSERT(slot == _top, "RwLocked 락을 잡은 순서의 거꾸로 풀지 않음");
+                const auto entry = _stack.at(static_cast<size_t>(slot));
+                --_top;
+                if (!entry.owns)
                 {
                     return;
                 }
-                Pop(*mutex);
-                mutex->unlock_shared();
-            }
-
-            void UnlockUnique(std::shared_mutex* mutex)
-            {
-                if (mutex == nullptr)
+                if (entry.uniqueLocked)
                 {
-                    return;
+                    entry.mutex->unlock();
                 }
-                Pop(*mutex);
-                mutex->unlock();
+                else
+                {
+                    entry.mutex->unlock_shared();
+                }
             }
 
         private:
             struct Entry
             {
                 std::shared_mutex* mutex{};
-                bool uniqueLocked{};
+                bool uniqueLocked{}; // 이 스레드가 쥔 방식(다시 잡은 칸은 처음 잡은 방식을 따른다)
+                bool owns{};         // 이 칸에서 실제로 잡았는가(다시 잡은 칸은 false)
             };
 
-            // 잡은 순서의 거꾸로 푼다(RAII). 순서가 어긋나면(optional 로 먼저 풀기 등) 목록이 틀어지므로 막는다.
-            void Pop(const std::shared_mutex& mutex)
+            [[nodiscard]] const Entry* Find(const std::shared_mutex& mutex) const
             {
-                ASSERT(_top >= 0 && _stack.at(static_cast<size_t>(_top)).mutex == &mutex,
-                       "RwLocked 락을 잡은 순서의 거꾸로 풀지 않음");
-                --_top;
+                for (int32_t i = _top; i >= 0; --i)
+                {
+                    const auto& entry = _stack.at(static_cast<size_t>(i));
+                    if (entry.mutex == &mutex)
+                    {
+                        return &entry;
+                    }
+                }
+                return nullptr;
+            }
+
+            [[nodiscard]] int32_t Push(std::shared_mutex& mutex, const bool uniqueLocked, const bool owns)
+            {
+                ASSERT(_top + 1 < MaxLockDepth, "RwLocked 를 한 스레드에서 너무 깊게 겹쳐 잡음");
+                _stack.at(static_cast<size_t>(++_top)) = Entry{&mutex, uniqueLocked, owns};
+                return _top;
             }
 
             std::array<Entry, MaxLockDepth> _stack{};
@@ -132,7 +137,7 @@ namespace Base
         {
         public:
             ReadLock(const T& value, std::shared_mutex& mutex)
-                : _value(value), _lockedMutex(Detail::t_rwLockedGuard.LockShared(mutex))
+                : _value(value), _slot(Detail::t_rwLockedGuard.LockShared(mutex))
             {
             }
 
@@ -143,7 +148,7 @@ namespace Base
 
             ~ReadLock()
             {
-                Detail::t_rwLockedGuard.UnlockShared(_lockedMutex);
+                Detail::t_rwLockedGuard.Unlock(_slot);
             }
 
             [[nodiscard]] const T* operator->() const noexcept
@@ -157,14 +162,14 @@ namespace Base
 
         private:
             const T& _value;
-            std::shared_mutex* _lockedMutex;
+            int32_t _slot; // 스레드별 잡은 목록의 내 칸
         };
 
         class WriteLock
         {
         public:
             WriteLock(T& value, std::shared_mutex& mutex)
-                : _value(value), _lockedMutex(Detail::t_rwLockedGuard.LockUnique(mutex))
+                : _value(value), _slot(Detail::t_rwLockedGuard.LockUnique(mutex))
             {
             }
 
@@ -175,7 +180,7 @@ namespace Base
 
             ~WriteLock()
             {
-                Detail::t_rwLockedGuard.UnlockUnique(_lockedMutex);
+                Detail::t_rwLockedGuard.Unlock(_slot);
             }
 
             [[nodiscard]] T* operator->() const noexcept
@@ -189,7 +194,7 @@ namespace Base
 
         private:
             T& _value;
-            std::shared_mutex* _lockedMutex;
+            int32_t _slot; // 스레드별 잡은 목록의 내 칸
         };
 
         [[nodiscard]] ReadLock operator->() const

@@ -219,7 +219,7 @@ TEST(RwLockedDeathTest, UpgradeFromReadToWriteCrashes)
             const auto view = counter.Read();
             counter.Write()->value = 1;
         },
-        "entry.uniqueLocked"); // 깨진 조건 글자(ASSERT 가 stderr 에 적는다)
+        "held->uniqueLocked"); // 깨진 조건 글자(ASSERT 가 stderr 에 적는다)
 }
 
 namespace
@@ -255,5 +255,26 @@ TEST(RwLockedDeathTest, OutOfOrderReleaseCrashes)
             std::unique_ptr<RwLocked<Counter>::ReadLock> b{new auto(second.Read())};
             a.reset(); // b 보다 먼저 푼다
         },
-        "_top >= 0");
+        "slot == _top");
+}
+
+// 같은 RwLocked 를 겹쳐 쥔 채 바깥을 먼저 풀어도 죽는다. 그대로 두면 mutex 가 실제로 풀려, 아직 남은 안쪽 락이 다른
+// 스레드와 경쟁하며 값을 만진다(Codex 리뷰 R1)
+TEST(RwLockedDeathTest, ReleasingOuterBeforeReentrantInnerCrashes)
+{
+    RwLocked<Counter> counter;
+    EXPECT_DEATH(
+        {
+            std::unique_ptr<RwLocked<Counter>::WriteLock> outer{new auto(counter.Write())};
+            auto inner = counter.Write();
+            outer.reset();
+        },
+        "slot == _top");
+    EXPECT_DEATH(
+        {
+            std::unique_ptr<RwLocked<Counter>::ReadLock> outer{new auto(counter.Read())};
+            const auto inner = counter.Read();
+            outer.reset();
+        },
+        "slot == _top");
 }
