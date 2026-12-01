@@ -213,6 +213,11 @@ namespace
         const BOOL noDelay = TRUE; // 작은 send 가 합쳐지지 않게
         setsockopt(static_cast<SOCKET>(client.Native()), IPPROTO_TCP, TCP_NODELAY,
                    reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
+        // 받기는 5초까지만 기다린다. 서버가 바이트를 빠뜨리거나 끊김을 전하지 않는 회귀에서 테스트가 멈추지 않고
+        // 실패하게(리뷰 G22. TestClient.h 와 같다)
+        const DWORD timeoutMs = 5000;
+        setsockopt(static_cast<SOCKET>(client.Native()), SOL_SOCKET, SO_RCVTIMEO,
+                   reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
         return client;
     }
 
@@ -232,7 +237,7 @@ namespace
                   static_cast<int32_t>(bytes.size()));
     }
 
-    // 정확히 size 바이트를 받는다(서버가 닫거나 오류면 받은 데까지)
+    // 정확히 size 바이트를 받는다(서버가 닫거나 오류이거나 5초 동안 오지 않으면 받은 데까지)
     std::vector<std::byte> RecvExactly(const Socket& client, const std::size_t size)
     {
         auto bytes = std::vector<std::byte>(size);
@@ -252,11 +257,12 @@ namespace
         return bytes;
     }
 
-    // 서버가 연결을 닫았는지(recv 가 0 또는 오류)
+    // 서버가 연결을 닫았는지(recv 가 0 또는 오류). 5초 안에 닫히지 않으면 false(시간 초과는 닫힘이 아니다)
     bool ServerClosed(const Socket& client)
     {
         char byte{};
-        return recv(static_cast<SOCKET>(client.Native()), &byte, 1, 0) <= 0;
+        const auto got = recv(static_cast<SOCKET>(client.Native()), &byte, 1, 0);
+        return got == 0 || (got < 0 && WSAGetLastError() != WSAETIMEDOUT);
     }
 
     std::vector<std::byte> Body(const std::initializer_list<uint8_t> values)
@@ -715,4 +721,34 @@ TEST(Session, SendsFromOutsideLaneKeepOrder)
         }
     }
     EXPECT_EQ(RecvExactly(client, expected.size()), expected);
+}
+
+// 이 파일의 수신 도우미는 서버가 아무것도 보내지 않거나 닫지 않아도 멈추지 않는다(리뷰 G22). 회귀로 바이트가 빠지거나
+// 끊김이 전해지지 않으면 테스트가 실패해야지 멈추면 안 된다. RecvExactly 는 받은 데까지, ServerClosed 는 false 를
+// 돌려줘야 한다(시간 초과를 닫힘으로 보지 않는다).
+TEST(Session, RecvHelpersDoNotBlockForeverWhenServerSilent)
+{
+    Server server;
+    auto silentForRecv = Connect(server.listener->Port());
+    auto silentForClose = Connect(server.listener->Port());
+    ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 2; }));
+    auto received = std::async(std::launch::async, [&silentForRecv] { return RecvExactly(silentForRecv, 1).size(); });
+    auto closed = std::async(std::launch::async, [&silentForClose] { return ServerClosed(silentForClose); });
+    const auto receivedReady = received.wait_for(10s) == std::future_status::ready;
+    const auto closedReady = closed.wait_for(10s) == std::future_status::ready;
+    EXPECT_TRUE(receivedReady) << "RecvExactly blocks forever";
+    EXPECT_TRUE(closedReady) << "ServerClosed blocks forever";
+    if (!receivedReady || !closedReady)
+    {
+        silentForRecv.Close(); // 막힌 recv 를 깨워 테스트가 멈추지 않게 한다
+        silentForClose.Close();
+    }
+    if (receivedReady)
+    {
+        EXPECT_EQ(received.get(), 0u);
+    }
+    if (closedReady)
+    {
+        EXPECT_FALSE(closed.get()) << "timeout is not a close";
+    }
 }
