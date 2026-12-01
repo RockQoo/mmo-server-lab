@@ -305,4 +305,56 @@ public class SessionTest
         Assert.True(await WaitUntil(() => !server.Events.Reasons.IsEmpty));
         Assert.Equal([DisconnectReason.SendOverflow], server.Events.Reasons);
     }
+
+    // 여러 스레드의 Send, 다른 스레드의 Disconnect, 상대 닫기(짝수 회차 FIN, 홀수 회차 RST)가 한꺼번에 겹쳐도
+    // OnDisconnected 는 세션마다 정확히 한 번, 이유는 이 경합에서 나올 수 있는 것 중 하나, 끝난 뒤 Send 는 false(리뷰 G07).
+    [Fact]
+    public async Task SendDisconnectAndPeerCloseRaceNotifiesOnce()
+    {
+        const int Rounds = 200;
+        const int Senders = 3;
+        DisconnectReason[] allowed =
+            [DisconnectReason.Requested, DisconnectReason.Closed, DisconnectReason.Error, DisconnectReason.SendOverflow];
+        await using var server = new Server(new TestEvents());
+        var packet = Packet(0x0101, new byte[100]);
+        for (var round = 0; round < Rounds; ++round)
+        {
+            var client = await Connect(server.Port);
+            Assert.True(await WaitUntil(() => server.Sessions.Count == round + 1));
+            var session = server.Sessions.ElementAt(round);
+            if (round % 2 == 1)
+            {
+                client.LingerState = new LingerOption(true, 0); // 닫을 때 RST
+            }
+            var go = false;
+            void WaitGo()
+            {
+                while (!Volatile.Read(ref go))
+                {
+                }
+            }
+            var workers = Enumerable.Range(0, Senders).Select(_ => Task.Factory.StartNew(() =>
+            {
+                WaitGo();
+                var watch = Stopwatch.StartNew();
+                while (session.Send(packet) && watch.Elapsed < TimeSpan.FromSeconds(5))
+                {
+                }
+            }, TestContext.Current.CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToList();
+            workers.Add(Task.Factory.StartNew(() =>
+            {
+                WaitGo();
+                session.Disconnect();
+            }, TestContext.Current.CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+            Volatile.Write(ref go, true);
+            client.Dispose();
+            await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            Assert.False(session.IsConnected);
+            Assert.False(session.Send(packet));
+            Assert.True(await WaitUntil(() => server.Events.Reasons.Count >= round + 1), $"round {round}");
+        }
+        await Task.Delay(100, TestContext.Current.CancellationToken); // 두 번째 알림이 온다면 올 시간
+        Assert.Equal(Rounds, server.Events.Reasons.Count);
+        Assert.All(server.Events.Reasons, reason => Assert.Contains(reason, allowed));
+    }
 }

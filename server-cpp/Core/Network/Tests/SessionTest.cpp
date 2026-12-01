@@ -752,3 +752,73 @@ TEST(Session, RecvHelpersDoNotBlockForeverWhenServerSilent)
         EXPECT_FALSE(closed.get()) << "timeout is not a close";
     }
 }
+
+// 여러 스레드의 Send, 다른 스레드의 Disconnect, 상대 닫기(짝수 회차 FIN, 홀수 회차 RST)가 한꺼번에 겹쳐도
+// OnDisconnected 는 세션마다 정확히 한 번, 이유는 이 경합에서 나올 수 있는 것 중 하나, 끝난 뒤 Send 는 false, 세션은
+// 사라진다(리뷰 G07).
+TEST(Session, SendDisconnectAndPeerCloseRaceNotifiesOnce)
+{
+    constexpr auto Rounds = int32_t{200};
+    constexpr auto Senders = int32_t{3};
+    Server server;
+    const auto packet = Packet(0x0101, std::vector<std::byte>(100));
+    for (auto round = int32_t{0}; round < Rounds; ++round)
+    {
+        auto client = Connect(server.listener->Port());
+        ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == static_cast<std::size_t>(round) + 1; }));
+        auto session = server.SessionAt(static_cast<std::size_t>(round));
+        ASSERT_NE(session, nullptr);
+        if (round % 2 == 1)
+        {
+            const linger abort{.l_onoff = 1, .l_linger = 0}; // 닫을 때 RST
+            setsockopt(static_cast<SOCKET>(client.Native()), SOL_SOCKET, SO_LINGER,
+                       reinterpret_cast<const char*>(&abort), sizeof(abort));
+        }
+        std::atomic<bool> go{};
+        std::vector<std::future<void>> workers;
+        for (auto i = int32_t{0}; i < Senders; ++i)
+        {
+            workers.push_back(std::async(std::launch::async,
+                                         [&]
+                                         {
+                                             while (!go.load(std::memory_order_acquire))
+                                             {
+                                             }
+                                             const auto deadline = std::chrono::steady_clock::now() + 5s;
+                                             while (session->Send(packet) &&
+                                                    std::chrono::steady_clock::now() < deadline)
+                                             {
+                                             }
+                                         }));
+        }
+        workers.push_back(std::async(std::launch::async,
+                                     [&]
+                                     {
+                                         while (!go.load(std::memory_order_acquire))
+                                         {
+                                         }
+                                         session->Disconnect();
+                                     }));
+        go.store(true, std::memory_order_release);
+        client.Close();
+        for (auto& worker : workers)
+        {
+            ASSERT_EQ(worker.wait_for(10s), std::future_status::ready) << "round " << round;
+        }
+        EXPECT_FALSE(session->IsConnected());
+        EXPECT_FALSE(session->Send(packet)) << "round " << round;
+        session.reset();
+        ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() >= static_cast<uint32_t>(round) + 1; }))
+            << "round " << round;
+    }
+    std::this_thread::sleep_for(100ms); // 두 번째 알림이 온다면 올 시간
+    EXPECT_EQ(server.events.disconnectCount.load(), static_cast<uint32_t>(Rounds));
+    EXPECT_TRUE(WaitUntil([&] { return server.AllSessionsGone(); }));
+    const std::scoped_lock lock{server.events.mutex};
+    for (const auto reason : server.events.reasons)
+    {
+        EXPECT_TRUE(reason == DisconnectReason::Requested || reason == DisconnectReason::Closed ||
+                    reason == DisconnectReason::Error || reason == DisconnectReason::SendOverflow)
+            << "reason " << static_cast<int32_t>(reason);
+    }
+}
