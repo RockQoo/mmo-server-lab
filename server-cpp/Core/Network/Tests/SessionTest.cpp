@@ -134,6 +134,43 @@ namespace
         bool echo{};               // 받은 패킷을 그대로 Send 로 돌려준다
     };
 
+    // Network 그룹을 어떤 Lane 으로 만드는가. 서버 기본은 풀 Lane(EchoServer --pool, performance.html 사례 17)이고 풀
+    // Lane 은 묶음마다 일꾼 스레드가 바뀌므로, 세션 시험을 두 구성에서 모두 돌린다(리뷰 G28).
+    enum class LaneMode : uint8_t
+    {
+        None,
+        Dedicated, // 전용 스레드 Lane(LaneGroupSet::Add)
+        Pooled,    // 풀 Lane(LaneGroupSet::AddPooled)
+    };
+
+    // 지금 시험의 구성. SessionLanes 고정 장치가 시험마다 정하고, 그 밖의 시험은 전용 스레드다.
+    LaneMode& CurrentLaneMode()
+    {
+        static auto s_mode = LaneMode::Dedicated;
+        return s_mode;
+    }
+
+    class SessionLanes : public testing::TestWithParam<LaneMode>
+    {
+    public:
+        SessionLanes() = default;
+        SessionLanes(const SessionLanes&) = delete;
+        SessionLanes& operator=(const SessionLanes&) = delete;
+        SessionLanes(SessionLanes&&) = delete;
+        SessionLanes& operator=(SessionLanes&&) = delete;
+        ~SessionLanes() override = default;
+
+    protected:
+        void SetUp() override
+        {
+            CurrentLaneMode() = GetParam();
+        }
+        void TearDown() override
+        {
+            CurrentLaneMode() = LaneMode::Dedicated;
+        }
+    };
+
     // 엔진 + Listener. 받은 연결마다 Session 을 시작하고 weak_ptr 만 남긴다(세션은 걸어 둔 수신이 살려 둔다: A안).
     struct Server
     {
@@ -190,9 +227,12 @@ namespace
             return sessions.size();
         }
 
-        TestEvents events;              // 엔진보다 오래(엔진이 멈출 때까지 이벤트가 불릴 수 있다)
-        Messaging::LaneGroupSet groups; // 엔진보다 오래(멈추는 순서: IoEngine → Lane)
-        Messaging::LaneGroup& network = groups.Add(Messaging::LaneGroupKind::Network, 2);
+        TestEvents events; // 엔진보다 오래(엔진이 멈출 때까지 이벤트가 불릴 수 있다)
+        // 엔진보다 오래(멈추는 순서: IoEngine → Lane). 풀 Lane 이면 일꾼 2개를 같이 쓴다
+        Messaging::LaneGroupSet groups{CurrentLaneMode() == LaneMode::Pooled ? std::size_t{2} : std::size_t{0}};
+        Messaging::LaneGroup& network = CurrentLaneMode() == LaneMode::Pooled
+                                            ? groups.AddPooled(Messaging::LaneGroupKind::Network, 2)
+                                            : groups.Add(Messaging::LaneGroupKind::Network, 2);
         IoEngine engine = IoEngine("TestIocp", 2); // 중괄호면 C4868
         std::atomic<uint64_t> nextKey{};
         std::mutex mutex;
@@ -276,8 +316,18 @@ namespace
     }
 } // namespace
 
+// TEST_P 가 만드는 시험 클래스는 복사·이동이 지워진 고정 장치(testing::Test)를 상속해 /Wall 안내 경고(복사·이동이
+// 암묵적으로 지워짐)가 난다. TEST 는 gtest 가 직접 지워 두어 나지 않는다. 시험 클래스는 복사하지 않으므로 이 파일의
+// TEST_P 에만 끈다(파일 끝에서 되돌린다).
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+
+INSTANTIATE_TEST_SUITE_P(Lanes, SessionLanes, testing::Values(LaneMode::Dedicated, LaneMode::Pooled),
+                         [](const testing::TestParamInfo<LaneMode>& info)
+                         { return info.param == LaneMode::Pooled ? "Pooled" : "Dedicated"; });
+
 // 패킷이 쪼개져 오거나 붙어 와도 받은 순서대로 OnPacket 이 불린다.
-TEST(Session, ReceivesPacketsInOrderAcrossSends)
+TEST_P(SessionLanes, ReceivesPacketsInOrderAcrossSends)
 {
     Server server;
     const auto client = Connect(server.listener->Port());
@@ -301,7 +351,7 @@ TEST(Session, ReceivesPacketsInOrderAcrossSends)
 }
 
 // 상대가 닫으면 OnDisconnected(Closed) 한 번, 그리고 세션이 사라진다(마지막 참조였던 수신이 놓았다).
-TEST(Session, PeerCloseNotifiesOnceAndFreesSession)
+TEST_P(SessionLanes, PeerCloseNotifiesOnceAndFreesSession)
 {
     Server server;
     {
@@ -318,7 +368,7 @@ TEST(Session, PeerCloseNotifiesOnceAndFreesSession)
 // 상대가 먼저 닫아 끊기기 시작한 뒤(IsConnected false)에 부른 Disconnect 는 이유를 바꾸지 않는다(리뷰 G48). 다른
 // 스레드가 IsConnected 를 계속 보다가 false 가 되는 순간 Disconnect 를 부른다. Finish 가 끊는 중 표시와 이유 읽기
 // 사이에 CancelIoEx·shutdown 을 부르므로, 이유를 먼저 적지 않으면 그 사이에 Requested 가 끼어든다.
-TEST(Session, DisconnectAfterPeerCloseKeepsClosedReason)
+TEST_P(SessionLanes, DisconnectAfterPeerCloseKeepsClosedReason)
 {
     constexpr auto Rounds = int32_t{20};
     Server server;
@@ -353,7 +403,7 @@ TEST(Session, DisconnectAfterPeerCloseKeepsClosedReason)
     EXPECT_EQ(requested, 0) << "Requested in " << requested << " of " << Rounds << " rounds (peer closed first)";
 }
 
-TEST(Session, BadPacketDisconnects)
+TEST_P(SessionLanes, BadPacketDisconnects)
 {
     Server server;
     const auto client = Connect(server.listener->Port());
@@ -366,7 +416,7 @@ TEST(Session, BadPacketDisconnects)
 }
 
 // 세션마다 상한을 줄 수 있다(클라이언트 연결은 작게).
-TEST(Session, PacketOverSessionLimitDisconnects)
+TEST_P(SessionLanes, PacketOverSessionLimitDisconnects)
 {
     Server server{64};
     const auto client = Connect(server.listener->Port());
@@ -378,7 +428,7 @@ TEST(Session, PacketOverSessionLimitDisconnects)
 }
 
 // 다른 스레드에서 Disconnect: 걸어 둔 수신이 취소되고 OnDisconnected(Requested), 상대는 끊김을 본다.
-TEST(Session, DisconnectFromOtherThread)
+TEST_P(SessionLanes, DisconnectFromOtherThread)
 {
     Server server;
     const auto client = Connect(server.listener->Port());
@@ -397,7 +447,7 @@ TEST(Session, DisconnectFromOtherThread)
 }
 
 // 세션 참조를 쥔 채로 끊어도 상대는 끊김(FIN)을 본다. 소켓 핸들은 세션이 사라질 때 닫지만, 끊을 때 shutdown 한다.
-TEST(Session, DisconnectWhileHoldingSessionClosesConnection)
+TEST_P(SessionLanes, DisconnectWhileHoldingSessionClosesConnection)
 {
     Server server;
     const auto client = Connect(server.listener->Port());
@@ -415,7 +465,7 @@ TEST(Session, DisconnectWhileHoldingSessionClosesConnection)
 }
 
 // OnPacket 안에서 Disconnect: 같은 수신에 붙어 온 뒤 패킷은 버린다.
-TEST(Session, DisconnectInsideOnPacketDropsRest)
+TEST_P(SessionLanes, DisconnectInsideOnPacketDropsRest)
 {
     Server server;
     server.events.disconnectOnId = 0x0102;
@@ -434,7 +484,7 @@ TEST(Session, DisconnectInsideOnPacketDropsRest)
 }
 
 // 여러 클라이언트가 동시에 많이 보내도 빠짐없이 받고, 모두 닫으면 세션이 모두 사라진다.
-TEST(Session, ManyClientsConcurrently)
+TEST_P(SessionLanes, ManyClientsConcurrently)
 {
     constexpr auto Clients = std::size_t{32};
     constexpr auto PerClient = std::size_t{100};
@@ -462,7 +512,7 @@ TEST(Session, ManyClientsConcurrently)
 }
 
 // OnPacket 은 세션의 Network Lane 에서 돈다(IOCP 스레드가 아니다). 여러 세션이 두 Lane 에 나뉜다.
-TEST(Session, OnPacketRunsInNetworkLane)
+TEST_P(SessionLanes, OnPacketRunsInNetworkLane)
 {
     Server server;
     server.events.network = &server.network;
@@ -487,7 +537,7 @@ TEST(Session, OnPacketRunsInNetworkLane)
 }
 
 // OnPacket 안에서 Send(에코): 보낸 바이트가 순서대로 그대로 돌아온다.
-TEST(Session, EchoesPacketsInOrder)
+TEST_P(SessionLanes, EchoesPacketsInOrder)
 {
     Server server;
     server.events.echo = true;
@@ -504,7 +554,7 @@ TEST(Session, EchoesPacketsInOrder)
 }
 
 // 여러 스레드가 한 세션에 동시에 Send: 빠짐없이 도착하고, 스레드마다 보낸 순서가 지켜진다.
-TEST(Session, ConcurrentSendsArriveComplete)
+TEST_P(SessionLanes, ConcurrentSendsArriveComplete)
 {
     constexpr auto Threads = std::size_t{4};
     constexpr auto PerThread = std::size_t{5000};
@@ -546,7 +596,7 @@ TEST(Session, ConcurrentSendsArriveComplete)
 }
 
 // 끊긴 뒤 Send 는 false(보내지 않는다).
-TEST(Session, SendAfterDisconnectReturnsFalse)
+TEST_P(SessionLanes, SendAfterDisconnectReturnsFalse)
 {
     Server server;
     const auto client = Connect(server.listener->Port());
@@ -563,7 +613,7 @@ TEST(Session, SendAfterDisconnectReturnsFalse)
 }
 
 // 상대가 받지 않으면 보낼 줄이 쌓이다 상한을 넘고 SendOverflow 로 끊긴다. 세션도 사라진다(걸린 송신을 취소한다).
-TEST(Session, SlowReceiverOverflowDisconnects)
+TEST_P(SessionLanes, SlowReceiverOverflowDisconnects)
 {
     Server server{Network::MaxPacketSize, std::size_t{64} * 1024};
     const auto client = Connect(server.listener->Port()); // 받지 않는다
@@ -587,7 +637,7 @@ TEST(Session, SlowReceiverOverflowDisconnects)
 
 // Lane 이 바빠 Flush 가 돌지 못해도, Lane 밖의 Send 는 송신 버퍼에 쌓이다 상한에서 SendOverflow 로 끊긴다(Codex 리뷰
 // R1). 두 Lane 을 모두 막아 두고 보낸다. 막지 않은 것처럼 계속 true 면 끝없이 쌓인다.
-TEST(Session, SendFromOutsideLaneIsBoundedWhileLaneBusy)
+TEST_P(SessionLanes, SendFromOutsideLaneIsBoundedWhileLaneBusy)
 {
     constexpr auto Limit = std::size_t{64} * 1024;
     Server server{Network::MaxPacketSize, Limit};
@@ -620,7 +670,7 @@ TEST(Session, SendFromOutsideLaneIsBoundedWhileLaneBusy)
 // 상한에서 보내는 중인 양을 뺀 만큼이다. Lane 을 두 번 막아 Flush 만 돌게 하고 송신 완료는 처리되지 않게 한다:
 // [막기1, Flush, 막기2] 순서로 넣고 막기1 을 풀면 Flush 가 쌓인 것을 _sending 으로 옮겨 WSASend 를 건 뒤 막기2 에
 // 걸린다. 송신 완료(HandleSend)는 막기2 뒤에 줄을 서므로 _sending 은 그대로 남는다.
-TEST(Session, SendLimitCountsBytesInFlight)
+TEST_P(SessionLanes, SendLimitCountsBytesInFlight)
 {
     constexpr auto Limit = std::size_t{64} * 1024;
     Server server{Network::MaxPacketSize, Limit};
@@ -676,7 +726,7 @@ TEST(Session, SendLimitCountsBytesInFlight)
 
 // Lane 밖의 Send(A)가 돌아온 뒤 Lane 안에서 부른 Send(B)는 A 뒤에 나간다(Codex 리뷰 R2). 지금은 둘 다 잠금 안에서
 // 적재해 부른 순서대로다(예전에는 A 를 Lane 에 넘겨, 바로 쌓은 B 가 앞지를 수 있었다).
-TEST(Session, SendInsideLaneDoesNotOvertakeEarlierOutsideSend)
+TEST_P(SessionLanes, SendInsideLaneDoesNotOvertakeEarlierOutsideSend)
 {
     Server server;
     const auto a = Packet(0x0201, Body({1}));
@@ -705,7 +755,7 @@ TEST(Session, SendInsideLaneDoesNotOvertakeEarlierOutsideSend)
 }
 
 // Lane 밖(다른 그룹)에서 부른 Send 는 송신 버퍼에 바로 적재되고, 부른 순서대로 도착한다.
-TEST(Session, SendsFromOutsideLaneKeepOrder)
+TEST_P(SessionLanes, SendsFromOutsideLaneKeepOrder)
 {
     Server server;
     const auto client = Connect(server.listener->Port());
@@ -756,7 +806,7 @@ TEST(Session, RecvHelpersDoNotBlockForeverWhenServerSilent)
 // 여러 스레드의 Send, 다른 스레드의 Disconnect, 상대 닫기(짝수 회차 FIN, 홀수 회차 RST)가 한꺼번에 겹쳐도
 // OnDisconnected 는 세션마다 정확히 한 번, 이유는 이 경합에서 나올 수 있는 것 중 하나, 끝난 뒤 Send 는 false, 세션은
 // 사라진다(리뷰 G07).
-TEST(Session, SendDisconnectAndPeerCloseRaceNotifiesOnce)
+TEST_P(SessionLanes, SendDisconnectAndPeerCloseRaceNotifiesOnce)
 {
     constexpr auto Rounds = int32_t{200};
     constexpr auto Senders = int32_t{3};
@@ -822,3 +872,5 @@ TEST(Session, SendDisconnectAndPeerCloseRaceNotifiesOnce)
             << "reason " << static_cast<int32_t>(reason);
     }
 }
+
+#pragma warning(pop)

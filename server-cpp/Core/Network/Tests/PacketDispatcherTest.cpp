@@ -67,6 +67,35 @@ namespace
         std::atomic<DisconnectReason> lastReason{DisconnectReason::None};
     };
 
+    // 그룹을 풀 Lane 으로 만드는가. 서버 기본은 풀 Lane(EchoServer --pool, performance.html 사례 17)이라 전용 스레드와
+    // 둘 다 시험한다(리뷰 G28). PacketDispatcherLanes 고정 장치가 시험마다 정하고, 그 밖의 시험은 전용 스레드다.
+    bool& PooledLanes()
+    {
+        static auto s_pooled = false;
+        return s_pooled;
+    }
+
+    class PacketDispatcherLanes : public testing::TestWithParam<bool>
+    {
+    public:
+        PacketDispatcherLanes() = default;
+        PacketDispatcherLanes(const PacketDispatcherLanes&) = delete;
+        PacketDispatcherLanes& operator=(const PacketDispatcherLanes&) = delete;
+        PacketDispatcherLanes(PacketDispatcherLanes&&) = delete;
+        PacketDispatcherLanes& operator=(PacketDispatcherLanes&&) = delete;
+        ~PacketDispatcherLanes() override = default;
+
+    protected:
+        void SetUp() override
+        {
+            PooledLanes() = GetParam();
+        }
+        void TearDown() override
+        {
+            PooledLanes() = false;
+        }
+    };
+
     // 엔진 + Network 그룹(2) + Basic 그룹(3) + Listener. 처리 함수는 시험마다 Register 한 뒤 Open 한다.
     struct Server
     {
@@ -113,15 +142,26 @@ namespace
 
         PacketDispatcher dispatcher;       // 그룹보다 먼저 사라져도 된다(넘긴 일이 처리 함수를 쥔다)
         DispatchEvents events{dispatcher}; // 엔진보다 오래
-        Messaging::LaneGroupSet groups;    // 엔진보다 오래(멈추는 순서: IoEngine → Lane)
-        Messaging::LaneGroup& network = groups.Add(LaneGroupKind::Network, 2);
-        Messaging::LaneGroup& basic = groups.Add(LaneGroupKind::Basic, 3);
+        // 엔진보다 오래(멈추는 순서: IoEngine → Lane). 풀 Lane 이면 두 그룹이 일꾼 4개를 같이 쓴다(서버와 같다)
+        Messaging::LaneGroupSet groups{PooledLanes() ? std::size_t{4} : std::size_t{0}};
+        Messaging::LaneGroup& network =
+            PooledLanes() ? groups.AddPooled(LaneGroupKind::Network, 2) : groups.Add(LaneGroupKind::Network, 2);
+        Messaging::LaneGroup& basic =
+            PooledLanes() ? groups.AddPooled(LaneGroupKind::Basic, 3) : groups.Add(LaneGroupKind::Basic, 3);
         IoEngine engine = IoEngine("TestIocp", 2); // 중괄호면 C4868
         std::atomic<uint64_t> nextKey{};
         std::size_t maxPendingRecvBytes{Network::DefaultMaxPendingRecvBytes}; // Open 전에 바꿀 수 있다
         std::unique_ptr<Listener> listener;
     };
 } // namespace
+
+// TEST_P 가 만드는 시험 클래스는 복사·이동이 지워진 고정 장치(testing::Test)를 상속해 /Wall 안내 경고(복사·이동이
+// 암묵적으로 지워짐)가 난다(SessionTest.cpp 와 같은 이유). 이 파일의 TEST_P 에만 끈다(파일 끝에서 되돌린다).
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+
+INSTANTIATE_TEST_SUITE_P(Lanes, PacketDispatcherLanes, testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) { return info.param ? "Pooled" : "Dedicated"; });
 
 TEST(PacketDispatcher, ContainsOnlyRegisteredIds)
 {
@@ -134,7 +174,7 @@ TEST(PacketDispatcher, ContainsOnlyRegisteredIds)
 }
 
 // 등록한 번호는 Basic 그룹의 Lane 에서 처리되고, 거기서 Send 한 답이 돌아온다.
-TEST(PacketDispatcher, RunsHandlerInGroupLaneAndRepliesFromThere)
+TEST_P(PacketDispatcherLanes, RunsHandlerInGroupLaneAndRepliesFromThere)
 {
     Server server;
     std::atomic<bool> outsideBasic{};
@@ -165,7 +205,7 @@ TEST(PacketDispatcher, RunsHandlerInGroupLaneAndRepliesFromThere)
 }
 
 // 같은 세션의 패킷은 받은 순서대로 처리된다(같은 Lane). 세션 여러 개가 Basic Lane 3개에 나뉘어도 세션마다 순서가 맞다.
-TEST(PacketDispatcher, KeepsOrderPerSession)
+TEST_P(PacketDispatcherLanes, KeepsOrderPerSession)
 {
     constexpr auto Clients = std::size_t{4};
     constexpr auto PerClient = std::size_t{500};
@@ -212,7 +252,7 @@ TEST(PacketDispatcher, KeepsOrderPerSession)
 }
 
 // 모르는 번호면 Dispatch 가 false 라 서버가 끊는다.
-TEST(PacketDispatcher, UnknownIdIsRejected)
+TEST_P(PacketDispatcherLanes, UnknownIdIsRejected)
 {
     Server server;
     server.dispatcher.Register(EchoId, server.basic, [](Session&, PacketHeader, std::span<const std::byte>) {});
@@ -225,7 +265,7 @@ TEST(PacketDispatcher, UnknownIdIsRejected)
 }
 
 // 처리 함수가 멈춰 넘긴 패킷이 쌓이면, 쌓인 양이 상한(1KB)을 넘을 때 RecvOverflow 로 끊긴다(Codex 리뷰).
-TEST(PacketDispatcher, PendingOverLimitDisconnects)
+TEST_P(PacketDispatcherLanes, PendingOverLimitDisconnects)
 {
     Server server;
     server.maxPendingRecvBytes = 1024;
@@ -250,3 +290,5 @@ TEST(PacketDispatcher, PendingOverLimitDisconnects)
     EXPECT_EQ(server.events.lastReason.load(), DisconnectReason::RecvOverflow);
     EXPECT_TRUE(ServerClosed(client));
 }
+
+#pragma warning(pop)
