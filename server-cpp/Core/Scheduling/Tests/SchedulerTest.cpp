@@ -189,6 +189,26 @@ TEST(Scheduler, StopDropsPendingAndRejectsNew)
     EXPECT_FALSE(ran);
 }
 
+// 멈춘 Lane 이 회차를 거절한 한 번짜리는 남지 않는다: Cancel 이 false
+// (리뷰 G27, C# OneShotRejectedByClosedLaneIsForgotten 자리).
+// 남아 있으면 Cancel 이 true 를 돌려준다(등록 목록의 weak_ptr 가 아직 살아 있다)
+TEST(Scheduler, OneShotRejectedByStoppedLaneIsForgotten)
+{
+    Lane stopped;
+    stopped.Stop();
+    Lane lane;
+    Scheduler scheduler;
+    std::atomic<bool> ran{};
+    std::atomic<bool> later{};
+
+    const auto id = scheduler.After(1ms, stopped, [&] { ran = true; });
+    scheduler.After(20ms, lane, [&] { later = true; }); // 시각 순서로 돌므로 이것이 돌았으면 위 회차는 이미 거절됐다
+    ASSERT_TRUE(WaitUntil([&] { return later.load(); }));
+
+    EXPECT_FALSE(scheduler.Cancel(id));
+    EXPECT_FALSE(ran);
+}
+
 // 여러 스레드가 같이 Stop 해도 join 은 한 번만 하고 모두 돌아온다(리뷰 R1). 경합이 나도록 같이 출발시켜 여러 번 한다.
 TEST(Scheduler, ConcurrentStopIsSafe)
 {

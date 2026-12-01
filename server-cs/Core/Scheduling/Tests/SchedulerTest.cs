@@ -167,6 +167,41 @@ public sealed class SchedulerTest
         Assert.False(ran);
     }
 
+    // 리뷰 G27(C++ ConcurrentStopIsSafe 자리): 여러 스레드가 동시에 Dispose 해도 모두 돌아오고, 그 뒤에는 남은 타이머가 돌지
+    // 않고 새 등록을 받지 않는다. 같이 출발시켜 여러 번 한다.
+    [Fact]
+    public async Task ConcurrentDisposeIsSafe()
+    {
+        const int Rounds = 50;
+        const int Disposers = 4;
+        var patience = TimeSpan.FromSeconds(5);
+        var ct = TestContext.Current.CancellationToken;
+        for (var round = 0; round < Rounds; round++)
+        {
+            var time = new FakeTimeProvider();
+            await using var lane = new Lane();
+            using var scheduler = new Scheduler(time); // 끝에 한 번 더 Dispose 하는 것도 된다
+            var ran = 0; // Lane 의 일만 쓴다
+            for (var i = 0; i < 10; i++)
+            {
+                scheduler.After(TimeSpan.FromSeconds(1), lane, () => ran++);
+                scheduler.Every(TimeSpan.FromSeconds(1), lane, () => ran++);
+            }
+            using var start = new Barrier(Disposers);
+            var disposers = Enumerable.Range(0, Disposers).Select(_ => Task.Run(() =>
+            {
+                Assert.True(start.SignalAndWait(patience, ct));
+                scheduler.Dispose();
+            }, ct)).ToArray();
+            await Task.WhenAll(disposers).WaitAsync(patience, ct);
+
+            Assert.Equal(default, scheduler.After(TimeSpan.FromSeconds(1), lane, () => ran++));
+            time.Advance(TimeSpan.FromSeconds(5));
+            await DrainAsync(lane);
+            Assert.Equal(0, ran);
+        }
+    }
+
     // 실제 시계(TimeProvider.System)로도 돈다: 짧은 시간 하나만 확인한다
     [Fact]
     public async Task RunsWithSystemClock()

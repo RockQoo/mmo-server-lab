@@ -145,6 +145,43 @@ public class LaneTest
         Assert.True(posted); // 첫 일이 끝난 뒤에 둘째 일이 돌므로 여기서는 이미 쓰여 있다
     }
 
+    // 리뷰 G27(C++ ConcurrentStopIsSafe 자리): 여러 스레드가 동시에 DisposeAsync 해도 모두 돌아오고, 돌아왔을 때는 넣은 일이
+    // 모두 끝나 있다. 첫 일이 Lane 을 막아 두어 멈추는 쪽들이 남은 일을 같이 기다리는 중에 겹치게 한다.
+    [Fact]
+    public async Task ConcurrentDisposeIsSafe()
+    {
+        const int Rounds = 50;
+        const int Disposers = 4;
+        const int Jobs = 100;
+        var patience = TimeSpan.FromSeconds(5);
+        var ct = TestContext.Current.CancellationToken;
+        for (var round = 0; round < Rounds; round++)
+        {
+            await using var lane = new Lane(); // 끝에 한 번 더 멈추는 것도 된다
+            using var gate = new ManualResetEventSlim(false);
+            var ran = 0;
+            Assert.True(lane.TryPost(gate.Wait));
+            for (var i = 0; i < Jobs; i++)
+            {
+                Assert.True(lane.TryPost(() => Interlocked.Increment(ref ran)));
+            }
+            using var start = new Barrier(Disposers + 1); // 이 테스트 스레드도 같이 출발해 막은 일을 푼다
+            var seen = new int[Disposers];
+            var disposers = Enumerable.Range(0, Disposers).Select(d => Task.Run(async () =>
+            {
+                Assert.True(start.SignalAndWait(patience, ct));
+                await lane.DisposeAsync();
+                seen[d] = Volatile.Read(ref ran);
+            }, ct)).ToArray();
+            Assert.True(start.SignalAndWait(patience, ct));
+            gate.Set();
+            await Task.WhenAll(disposers).WaitAsync(patience, ct);
+
+            Assert.All(seen, n => Assert.Equal(Jobs, n));
+            Assert.False(lane.TryPost(() => { }));
+        }
+    }
+
     [Fact]
     public async Task RejectsAfterDispose()
     {
