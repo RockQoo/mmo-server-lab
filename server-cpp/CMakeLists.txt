@@ -87,6 +87,7 @@ add_library(Base STATIC
     Core/Base/Ruid.h
     Core/Base/RuidGenerator.cpp
     Core/Base/RuidGenerator.h
+    Core/Base/RwLocked.h
     Core/Base/StrongId.h
     Core/Base/ThreadName.cpp
     Core/Base/ThreadName.h
@@ -114,6 +115,7 @@ add_executable(BaseTests
     Core/Base/Tests/ConfigReaderTest.cpp
     Core/Base/Tests/RuidGeneratorTest.cpp
     Core/Base/Tests/RuidTest.cpp
+    Core/Base/Tests/RwLockedTest.cpp
     Core/Base/Tests/StrongIdTest.cpp
     Core/Base/Tests/ThreadNameTest.cpp
     Core/Base/Tests/UnitOfWorkTest.cpp
