@@ -13,6 +13,7 @@ public class SessionTest
     {
         public ConcurrentQueue<(ushort Id, byte[] Body)> Packets { get; } = new();
         public ConcurrentQueue<DisconnectReason> Reasons { get; } = new();
+        public ConcurrentQueue<SocketError> SocketErrors { get; } = new(); // OnDisconnected 의 socketError(Reasons 와 같은 순서)
         public ushort DisconnectOnId { get; init; } // 이 ID 패킷을 받으면 OnPacket 안에서 Disconnect(0 = 안 끊음)
         public bool Echo { get; init; } // 받은 패킷을 그대로 Send 로 돌려준다
 
@@ -35,6 +36,7 @@ public class SessionTest
         public void OnDisconnected(Session session, DisconnectReason reason, SocketError socketError)
         {
             Assert.False(session.IsConnected);
+            SocketErrors.Enqueue(socketError);
             Reasons.Enqueue(reason);
         }
     }
@@ -138,6 +140,47 @@ public class SessionTest
         }
         Assert.True(await WaitUntil(() => !server.Events.Reasons.IsEmpty));
         Assert.Equal([DisconnectReason.Closed], server.Events.Reasons);
+    }
+
+    // 상대가 RST 로 끊으면(클라이언트 강제 종료, 실제 서버에서 가장 흔한 끊김) OnDisconnected 가 한 번, 이유 Error, 소켓
+    // 오류 ConnectionReset(리뷰 G32).
+    [Fact]
+    public async Task PeerResetNotifiesErrorOnce()
+    {
+        await using var server = new Server(new TestEvents());
+        var client = await Connect(server.Port);
+        Assert.True(await WaitUntil(() => server.Sessions.Count == 1));
+        client.LingerState = new LingerOption(true, 0); // 닫을 때 RST
+        client.Dispose();
+        Assert.True(await WaitUntil(() => !server.Events.Reasons.IsEmpty));
+        await Task.Delay(100, TestContext.Current.CancellationToken); // 두 번째 알림이 온다면 올 시간
+        Assert.Equal([DisconnectReason.Error], server.Events.Reasons);
+        Assert.Equal([SocketError.ConnectionReset], server.Events.SocketErrors);
+    }
+
+    // 보내는 중(상대가 받지 않아 송신이 걸려 있음)에 상대가 RST 로 끊어도 알림은 한 번, 이유 Error, ConnectionReset. 수신과
+    // 송신이 함께 실패하는 경로(리뷰 G32).
+    [Fact]
+    public async Task PeerResetWhileSendingNotifiesErrorOnce()
+    {
+        await using var server = new Server(new TestEvents());
+        var client = await Connect(server.Port);
+        client.ReceiveBufferSize = 4096; // 받지 않는다: 서버 송신이 걸린 채로 남는다
+        Assert.True(await WaitUntil(() => server.Sessions.Count == 1));
+        var session = server.Sessions.First();
+        var packet = Packet(0x0101, new byte[1000]);
+        for (var i = 0; i < 200; ++i) // 200KB < 보낼 줄 상한(256KB)
+        {
+            Assert.True(session.Send(packet));
+        }
+        await Task.Delay(50, TestContext.Current.CancellationToken); // 송신 루프가 SendAsync 를 걸 시간
+        client.LingerState = new LingerOption(true, 0); // 닫을 때 RST
+        client.Dispose();
+        Assert.True(await WaitUntil(() => !server.Events.Reasons.IsEmpty));
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Assert.Equal([DisconnectReason.Error], server.Events.Reasons);
+        Assert.Equal([SocketError.ConnectionReset], server.Events.SocketErrors);
+        Assert.False(session.Send(packet));
     }
 
     [Fact]

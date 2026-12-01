@@ -98,12 +98,13 @@ namespace
             packetCount.fetch_add(1, std::memory_order_release);
         }
 
-        void OnDisconnected(Session& session, const DisconnectReason reason, uint32_t /*osError*/) override
+        void OnDisconnected(Session& session, const DisconnectReason reason, const uint32_t osError) override
         {
             EXPECT_FALSE(session.IsConnected());
             {
                 const std::scoped_lock lock{mutex};
                 reasons.push_back(reason);
+                osErrors.push_back(osError);
             }
             disconnectCount.fetch_add(1, std::memory_order_release);
         }
@@ -127,6 +128,7 @@ namespace
         std::mutex mutex;
         std::vector<Received> packets;
         std::vector<DisconnectReason> reasons;
+        std::vector<uint32_t> osErrors; // OnDisconnected 의 osError(reasons 와 같은 순서)
         std::atomic<uint32_t> packetCount{};
         std::atomic<uint32_t> disconnectCount{};
         uint16_t disconnectOnId{}; // 이 ID 패킷을 받으면 OnPacket 안에서 Disconnect(0 = 안 끊음. 테스트 패킷 ID 는
@@ -363,6 +365,63 @@ TEST_P(SessionLanes, PeerCloseNotifiesOnceAndFreesSession)
     EXPECT_TRUE(WaitUntil([&] { return server.AllSessionsGone(); }));
     const std::scoped_lock lock{server.events.mutex};
     EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::Closed});
+}
+
+// 상대가 RST 로 끊으면(클라이언트 강제 종료, 실제 서버에서 가장 흔한 끊김) OnDisconnected 가 한 번, 이유 Error, OS 오류
+// 번호는 연결 끊김(리뷰 G32). 세션도 사라진다.
+TEST_P(SessionLanes, PeerResetNotifiesErrorOnce)
+{
+    Server server;
+    {
+        auto client = Connect(server.listener->Port());
+        ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 1; }));
+        const linger abort{.l_onoff = 1, .l_linger = 0}; // 닫을 때 RST
+        setsockopt(static_cast<SOCKET>(client.Native()), SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&abort),
+                   sizeof(abort));
+    }
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    std::this_thread::sleep_for(100ms); // 두 번째 알림이 온다면 올 시간
+    EXPECT_EQ(server.events.disconnectCount.load(), 1u);
+    EXPECT_TRUE(WaitUntil([&] { return server.AllSessionsGone(); }));
+    const std::scoped_lock lock{server.events.mutex};
+    EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::Error});
+    // IOCP 완료가 주는 Windows 오류 번호(IocpCore.h: 64 연결이 끊김). WSAECONNRESET(10054) 이 아니다. C# 은
+    // ConnectionReset
+    EXPECT_EQ(server.events.osErrors, std::vector<uint32_t>{ERROR_NETNAME_DELETED});
+}
+
+// 보내는 중(상대가 받지 않아 송신이 걸려 있음)에 상대가 RST 로 끊어도 알림은 한 번, 이유 Error. 수신과 송신이 함께
+// 실패하고 두 완료가 쥔 참조가 모두 놓여 세션이 사라진다(리뷰 G32).
+TEST_P(SessionLanes, PeerResetWhileSendingNotifiesErrorOnce)
+{
+    Server server;
+    auto client = Connect(server.listener->Port());
+    const auto receiveBuffer = int32_t{4096}; // 받지 않는다: 서버 송신이 걸린 채로 남는다
+    setsockopt(static_cast<SOCKET>(client.Native()), SOL_SOCKET, SO_RCVBUF,
+               reinterpret_cast<const char*>(&receiveBuffer), sizeof(receiveBuffer));
+    ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 1; }));
+    {
+        const auto session = server.SessionAt(0);
+        const auto packet = Packet(0x0101, std::vector<std::byte>(1000));
+        for (auto i = int32_t{0}; i < 200; ++i) // 200KB < 보낼 줄 상한(256KB)
+        {
+            ASSERT_TRUE(session->Send(packet));
+        }
+    }
+    std::this_thread::sleep_for(50ms); // Flush 가 WSASend 를 걸 시간
+    const linger abort{.l_onoff = 1, .l_linger = 0};
+    setsockopt(static_cast<SOCKET>(client.Native()), SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&abort),
+               sizeof(abort));
+    client.Close();
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    std::this_thread::sleep_for(100ms);
+    EXPECT_EQ(server.events.disconnectCount.load(), 1u);
+    EXPECT_TRUE(WaitUntil([&] { return server.AllSessionsGone(); }));
+    const std::scoped_lock lock{server.events.mutex};
+    EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::Error});
+    // IOCP 완료가 주는 Windows 오류 번호(IocpCore.h: 64 연결이 끊김). WSAECONNRESET(10054) 이 아니다. C# 은
+    // ConnectionReset
+    EXPECT_EQ(server.events.osErrors, std::vector<uint32_t>{ERROR_NETNAME_DELETED});
 }
 
 // 상대가 먼저 닫아 끊기기 시작한 뒤(IsConnected false)에 부른 Disconnect 는 이유를 바꾸지 않는다(리뷰 G48). 다른

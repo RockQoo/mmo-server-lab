@@ -67,12 +67,13 @@ namespace
             packetCount.fetch_add(1, std::memory_order_release);
         }
 
-        void OnDisconnected(const SessionHandle handle, const DisconnectReason reason, uint32_t /*osError*/) override
+        void OnDisconnected(const SessionHandle handle, const DisconnectReason reason, const uint32_t osError) override
         {
             EXPECT_FALSE(pool->IsConnected(handle));
             {
                 const std::scoped_lock lock{mutex};
                 reasons.push_back(reason);
+                osErrors.push_back(osError);
             }
             disconnectCount.fetch_add(1, std::memory_order_release);
         }
@@ -82,6 +83,7 @@ namespace
         std::mutex mutex;
         std::vector<Received> packets;
         std::vector<DisconnectReason> reasons;
+        std::vector<uint32_t> osErrors; // OnDisconnected 의 osError(reasons 와 같은 순서)
         std::atomic<uint32_t> packetCount{};
         std::atomic<uint32_t> disconnectCount{};
         uint16_t
@@ -186,6 +188,60 @@ TEST(SessionPool, PeerCloseNotifiesOnceAndFreesSlot)
     EXPECT_TRUE(WaitUntil([&] { return server.pool.UsedCount() == 0; }));
     const std::scoped_lock lock{server.events.mutex};
     EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::Closed});
+}
+
+// 상대가 RST 로 끊으면 OnDisconnected 가 한 번, 이유 Error, OS 오류 번호는 연결 끊김, 자리가 돌아온다(리뷰 G32. A안
+// SessionTest 와 같은 입력).
+TEST(SessionPool, PeerResetNotifiesErrorOnce)
+{
+    Server server;
+    {
+        auto client = Connect(server.listener->Port());
+        ASSERT_TRUE(WaitUntil([&] { return server.HandleCount() == 1; }));
+        const linger abort{.l_onoff = 1, .l_linger = 0}; // 닫을 때 RST
+        setsockopt(static_cast<SOCKET>(client.Native()), SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&abort),
+                   sizeof(abort));
+    }
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds{100}); // 두 번째 알림이 온다면 올 시간
+    EXPECT_EQ(server.events.disconnectCount.load(), 1u);
+    EXPECT_TRUE(WaitUntil([&] { return server.pool.UsedCount() == 0; }));
+    const std::scoped_lock lock{server.events.mutex};
+    EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::Error});
+    // IOCP 완료가 주는 Windows 오류 번호(IocpCore.h: 64 연결이 끊김). WSAECONNRESET(10054) 이 아니다. C# 은
+    // ConnectionReset
+    EXPECT_EQ(server.events.osErrors, std::vector<uint32_t>{ERROR_NETNAME_DELETED});
+}
+
+// 보내는 중에 상대가 RST 로 끊어도 알림은 한 번, 이유 Error, 수신·송신 핀이 모두 놓여 자리가 돌아온다(리뷰 G32).
+TEST(SessionPool, PeerResetWhileSendingNotifiesErrorOnce)
+{
+    Server server;
+    auto client = Connect(server.listener->Port());
+    const auto receiveBuffer = int32_t{4096}; // 받지 않는다: 서버 송신이 걸린 채로 남는다
+    setsockopt(static_cast<SOCKET>(client.Native()), SOL_SOCKET, SO_RCVBUF,
+               reinterpret_cast<const char*>(&receiveBuffer), sizeof(receiveBuffer));
+    ASSERT_TRUE(WaitUntil([&] { return server.HandleCount() == 1; }));
+    const auto handle = *server.HandleAt(0);
+    const auto packet = Packet(0x0101, std::vector<std::byte>(1000));
+    for (auto i = int32_t{0}; i < 200; ++i) // 200KB < 보낼 줄 상한(256KB)
+    {
+        ASSERT_TRUE(server.pool.Send(handle, packet));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{50}); // WSASend 가 걸릴 시간
+    const linger abort{.l_onoff = 1, .l_linger = 0};
+    setsockopt(static_cast<SOCKET>(client.Native()), SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&abort),
+               sizeof(abort));
+    client.Close();
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds{100});
+    EXPECT_EQ(server.events.disconnectCount.load(), 1u);
+    EXPECT_TRUE(WaitUntil([&] { return server.pool.UsedCount() == 0; }));
+    const std::scoped_lock lock{server.events.mutex};
+    EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::Error});
+    // IOCP 완료가 주는 Windows 오류 번호(IocpCore.h: 64 연결이 끊김). WSAECONNRESET(10054) 이 아니다. C# 은
+    // ConnectionReset
+    EXPECT_EQ(server.events.osErrors, std::vector<uint32_t>{ERROR_NETNAME_DELETED});
 }
 
 TEST(SessionPool, BadPacketDisconnects)
