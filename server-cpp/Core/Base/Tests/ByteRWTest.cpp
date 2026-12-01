@@ -694,3 +694,50 @@ TEST(ByteRW, CStringLengthLimit)
     EXPECT_FALSE(fail.IsValid());
     EXPECT_EQ(fail.Size(), 0u);
 }
+
+namespace
+{
+    // 받은 할당 중 가장 큰 크기를 적는 메모리 자원(실제 할당은 기본 자원에 맡긴다)
+    class LargestAllocationResource final : public std::pmr::memory_resource
+    {
+    public:
+        std::size_t largest{};
+
+    private:
+        void* do_allocate(const std::size_t bytes, const std::size_t alignment) override
+        {
+            largest = std::max(largest, bytes);
+            return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+        }
+
+        void do_deallocate(void* p, const std::size_t bytes, const std::size_t alignment) override
+        {
+            std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
+        }
+
+        bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override
+        {
+            return this == &other;
+        }
+    };
+} // namespace
+
+// 리뷰 G16: 통째 복사가 아닌 원소(string)의 시퀀스도 거짓 개수로 남은 바이트보다 큰 메모리를 미리 잡지 않는다.
+TEST(ByteRW, NonBlittableSequenceDoesNotReserveMoreThanRemaining)
+{
+    constexpr auto Count = std::size_t{1000};
+    auto received = std::vector<std::byte>(2 + Count);
+    received[0] = std::byte{Count & 0xFF}; // 개수 1000(남은 바이트와 같아 ReadCount 는 통과)
+    received[1] = std::byte{Count >> 8};
+    received[2] = std::byte{0xFF}; // 첫 원소의 길이 65535 → 바이트가 모자라 실패
+    received[3] = std::byte{0xFF};
+    Base::ByteReader reader(received);
+
+    auto resource = LargestAllocationResource{};
+    auto values = std::pmr::vector<std::string>{&resource};
+    reader >> values;
+
+    EXPECT_FALSE(reader.IsValid());
+    EXPECT_TRUE(values.empty());
+    EXPECT_LE(resource.largest, Count); // 미리 잡는 메모리는 남은 바이트(1000)를 넘지 않는다
+}

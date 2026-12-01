@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -327,7 +328,9 @@ namespace Base
             {
                 if constexpr (requires { values.reserve(count); })
                 {
-                    values.reserve(count);
+                    // 미리 잡는 메모리는 남은 바이트 이하로(원소의 메모리 크기가 선로 크기보다 커서,
+                    // 거짓 개수로 패킷보다 몇십 배 큰 할당을 일으키지 않게). 모자라면 넣으면서 늘어난다.
+                    values.reserve(std::min(count, (_data.size() - _readPos) / sizeof(Element)));
                 }
                 for (auto i = std::size_t{}; i < count && _valid; ++i)
                 {
