@@ -571,6 +571,64 @@ TEST(Session, SendFromOutsideLaneIsBoundedWhileLaneBusy)
     EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::SendOverflow});
 }
 
+// 송신 상한은 보내는 중인 것(_sending)까지 센다(리뷰 G05). 걸린 송신이 끝나지 않은 동안 새로 쌓을 수 있는 양은
+// 상한에서 보내는 중인 양을 뺀 만큼이다. Lane 을 두 번 막아 Flush 만 돌게 하고 송신 완료는 처리되지 않게 한다:
+// [막기1, Flush, 막기2] 순서로 넣고 막기1 을 풀면 Flush 가 쌓인 것을 _sending 으로 옮겨 WSASend 를 건 뒤 막기2 에
+// 걸린다. 송신 완료(HandleSend)는 막기2 뒤에 줄을 서므로 _sending 은 그대로 남는다.
+TEST(Session, SendLimitCountsBytesInFlight)
+{
+    constexpr auto Limit = std::size_t{64} * 1024;
+    Server server{Network::MaxPacketSize, Limit};
+    const auto client = Connect(server.listener->Port());
+    ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 1; }));
+    const auto session = server.SessionAt(0);
+    const auto packet = Packet(0x0101, std::vector<std::byte>(1000));
+    const auto laneCount = server.network.Count();
+
+    // 막기를 푸는 스위치. server 뒤에 만들어 먼저 사라지므로, 중간에 ASSERT 로 나가도 promise 가 사라지며 기다리던
+    // 일이 깨어난다(broken_promise). Lane 이 멈춘 채로 끝나지 않는다.
+    std::promise<void> gate1;
+    std::promise<void> gate2;
+    const auto released1 = gate1.get_future().share();
+    const auto released2 = gate2.get_future().share();
+    for (auto i = std::size_t{}; i < laneCount; ++i)
+    {
+        ASSERT_TRUE(server.network.At(i).Post([released1] { released1.wait(); }));
+    }
+    auto sent = std::size_t{};
+    while ((sent + 1) * packet.size() <= Limit - packet.size()) // 상한 바로 아래까지(Flush 는 막기1 뒤에 줄을 선다)
+    {
+        ASSERT_TRUE(session->Send(packet));
+        ++sent;
+    }
+    auto entered = std::vector<std::future<void>>{};
+    for (auto i = std::size_t{}; i < laneCount; ++i)
+    {
+        auto promise = std::make_shared<std::promise<void>>(); // 테스트가 먼저 끝나도 일이 쓸 수 있게
+        entered.push_back(promise->get_future());
+        ASSERT_TRUE(server.network.At(i).Post(
+            [released2, promise]
+            {
+                promise->set_value();
+                released2.wait();
+            }));
+    }
+    gate1.set_value();
+    for (const auto& future : entered) // 막기2 에 들어왔다 = 같은 Lane 의 Flush 가 이미 돌았다
+    {
+        ASSERT_EQ(future.wait_for(5s), std::future_status::ready);
+    }
+
+    auto more = std::size_t{};
+    while (more < 1000 && session->Send(packet))
+    {
+        ++more;
+    }
+    gate2.set_value();
+    EXPECT_LE((sent + more) * packet.size(), Limit) << "in flight " << sent << " packets, then queued " << more;
+    EXPECT_FALSE(session->IsConnected());
+}
+
 // Lane 밖의 Send(A)가 돌아온 뒤 Lane 안에서 부른 Send(B)는 A 뒤에 나간다(Codex 리뷰 R2). 지금은 둘 다 잠금 안에서
 // 적재해 부른 순서대로다(예전에는 A 를 Lane 에 넘겨, 바로 쌓은 B 가 앞지를 수 있었다).
 TEST(Session, SendInsideLaneDoesNotOvertakeEarlierOutsideSend)

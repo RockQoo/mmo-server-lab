@@ -50,12 +50,13 @@ namespace Network
         IoOperation recvOperation{};
         std::atomic<uint64_t> closeCause{}; // 처음 끊은 쪽의 이유(CloseSlot)
 
-        // 송신(A안 Session 과 같다). sendMutex 가 sendQueue·sendPosted 를 지킨다.
+        // 송신(A안 Session 과 같다). sendMutex 가 sendQueue·sendingBytes·sendPosted 를 지킨다.
         // sending·sendOffset 은 걸린 송신만 만진다.
         std::mutex sendMutex;
         std::vector<std::byte> sendQueue; // Send 가 쌓는 곳
         std::vector<std::byte> sending;   // 보내는 중(완료되면 sendQueue 와 바꾼다)
         std::size_t sendOffset{};
+        std::size_t sendingBytes{}; // sending 의 크기(잠금 안에서 상한 검사에 쓴다, 리뷰 G05)
         bool sendPosted{};
         IoOperation sendOperation{};
     };
@@ -177,7 +178,7 @@ namespace Network
         auto post = false;
         {
             const std::scoped_lock lock{slot.sendMutex};
-            if (slot.sendQueue.size() + packet.size() > _maxSendQueueBytes)
+            if (slot.sendingBytes + slot.sendQueue.size() + packet.size() > _maxSendQueueBytes) // 보내는 중인 것까지
             {
                 overflow = true;
             }
@@ -188,6 +189,7 @@ namespace Network
                 {
                     slot.sendPosted = true;
                     std::swap(slot.sendQueue, slot.sending); // sending 은 비어 있었다(걸린 송신이 없으므로)
+                    slot.sendingBytes = slot.sending.size();
                     post = true;
                 }
             }
@@ -350,6 +352,7 @@ namespace Network
         slot.sendQueue.clear(); // 용량은 남긴다
         slot.sending.clear();
         slot.sendOffset = 0;
+        slot.sendingBytes = 0;
         slot.sendPosted = false;
         slot.handle = {};
         {
@@ -397,6 +400,7 @@ namespace Network
             const std::scoped_lock lock{slot.sendMutex};
             slot.sending.clear();
             slot.sendOffset = 0;
+            slot.sendingBytes = slot.sendQueue.size(); // 아래에서 sending 이 된다(비었으면 0)
             if (slot.sendQueue.empty())
             {
                 slot.sendPosted = false;

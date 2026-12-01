@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -89,13 +91,18 @@ namespace
     struct Server
     {
         explicit Server(const uint32_t maxSessions = 64, const std::size_t maxPacketSize = Network::MaxPacketSize,
-                        const std::size_t maxSendQueueBytes = Network::DefaultMaxSendQueueBytes)
+                        const std::size_t maxSendQueueBytes = Network::DefaultMaxSendQueueBytes,
+                        std::function<void(const Socket&)> onAccept = {}) // 풀에 넣기 전에 소켓에 할 일
             : pool{engine, events, maxSessions, maxPacketSize, maxSendQueueBytes}
         {
             events.pool = &pool;
             auto opened = Listener::Open(engine, "127.0.0.1", 0,
-                                         [this](Socket socket)
+                                         [this, onAccept = std::move(onAccept)](Socket socket)
                                          {
+                                             if (onAccept)
+                                             {
+                                                 onAccept(socket);
+                                             }
                                              auto handle = pool.Add(std::move(socket));
                                              const std::scoped_lock lock{mutex};
                                              if (handle)
@@ -410,6 +417,57 @@ TEST(SessionPool, SlowReceiverOverflowDisconnects)
     const auto hello = Packet(0x0102, Body({7}));
     EXPECT_TRUE(server.pool.Send(reused, hello));
     EXPECT_EQ(RecvExactly(next, hello.size()), hello);
+}
+
+// 송신 상한은 보내는 중인 것(sending)까지 센다(리뷰 G05). 서버 쪽 소켓의 SO_SNDBUF 를 0 으로 두면 WSASend 는 커널
+// 버퍼에 복사되지 않아 상대가 받을 때까지 끝나지 않는다. 상대의 수신 창을 작게 두고 받지 않는다.
+// 1) 앞부분(수신 창보다 큼)과 뒷부분을 상한 아래로 쌓는다. 수신 창이 차서 앞부분의 송신이 걸린 채 끝나지 않고, 뒤는
+//    줄에 쌓인다.
+// 2) 상대가 앞부분만 받는다. 걸린 송신이 끝나 줄에 쌓인 것이 한 번에 걸리고, 수신 창이 다시 차서 끝나지 않는다.
+// 3) 끊길 때까지 더 쌓는다. 상대가 받지 않은 총량(뒷부분 + 3)은 상한 + 수신 창을 넘지 않아야 한다. 보내는 중인 것을
+//    빼고 세면 3)에서 상한만큼 더 받아 약 2배가 된다.
+TEST(SessionPool, SendLimitCountsBytesInFlight)
+{
+    constexpr auto Limit = std::size_t{256} * 1024;
+    constexpr auto Slack = Limit / 2; // 상대 수신 창(4KB)과 커널이 받아 둔 양의 여유. 2배와 구분할 만큼만 크다
+    Server server(1, Network::MaxPacketSize, Limit, // 중괄호면 C4868
+                  [](const Socket& socket)
+                  {
+                      const auto zero = int32_t{0};
+                      EXPECT_EQ(setsockopt(static_cast<SOCKET>(socket.Native()), SOL_SOCKET, SO_SNDBUF,
+                                           reinterpret_cast<const char*>(&zero), sizeof(zero)),
+                                0);
+                  });
+    auto client = Socket{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
+    const auto rcvBuf = int32_t{4096}; // 접속 전에 정해야 수신 창이 작게 잡힌다
+    ASSERT_EQ(setsockopt(static_cast<SOCKET>(client.Native()), SOL_SOCKET, SO_RCVBUF,
+                         reinterpret_cast<const char*>(&rcvBuf), sizeof(rcvBuf)),
+              0);
+    sockaddr_in remote{};
+    remote.sin_family = AF_INET;
+    remote.sin_port = htons(server.listener->Port());
+    inet_pton(AF_INET, "127.0.0.1", &remote.sin_addr);
+    ASSERT_EQ(connect(static_cast<SOCKET>(client.Native()), reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)),
+              0);
+    ASSERT_TRUE(WaitUntil([&] { return server.HandleCount() == 1; }));
+    const auto handle = *server.HandleAt(0);
+    const auto packet = Packet(0x0101, std::vector<std::byte>(1000));
+    constexpr auto Head = std::size_t{32}; // 32KB > 수신 창
+    const auto tail = Limit / packet.size() - Head - 2;
+    for (auto i = std::size_t{}; i < Head + tail; ++i)
+    {
+        ASSERT_TRUE(server.pool.Send(handle, packet));
+    }
+    ASSERT_EQ(RecvExactly(client, Head * packet.size()).size(), Head * packet.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds{500}); // 줄에 쌓인 것이 걸릴 때까지(지연 ACK 여유)
+    auto more = std::size_t{};
+    while (more < 10'000 && server.pool.Send(handle, packet))
+    {
+        ++more;
+    }
+    EXPECT_LT(more, 10'000u);
+    EXPECT_LE((tail + more) * packet.size(), Limit + Slack) << "unread " << tail << " packets, then " << more;
+    EXPECT_FALSE(server.pool.IsConnected(handle));
 }
 
 // 엔진을 먼저 멈춰도(정해진 순서를 어김) 연결이 남은 풀의 소멸자는 멈추지 않는다. 남은 I/O 를 처리할 스레드가 없어

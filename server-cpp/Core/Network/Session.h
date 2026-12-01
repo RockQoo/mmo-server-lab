@@ -175,14 +175,16 @@ namespace Network
         // 처음 끊은 쪽의 이유(None = 아직 없음)와 OS 오류를 한 값에 담는다(둘을 따로 쓰면 그 사이에 읽힐 수 있다)
         std::atomic<uint64_t> _closeCause{0};
 
-        // 송신. _sendMutex 가 _sendQueue·_sendPosted·_flushPosted 를 지킨다(적재는 누구나). _sending·_sendOffset 은
-        // Network Lane 만 만진다(걸린 송신은 하나뿐).
+        // 송신. _sendMutex 가 _sendQueue·_sendingBytes·_sendPosted·_flushPosted 를 지킨다(적재는 누구나). _sending·
+        // _sendOffset 은 Network Lane 만 만진다(걸린 송신은 하나뿐).
         std::mutex _sendMutex;
         std::vector<std::byte> _sendQueue; // Send 가 적재하는 곳
         std::vector<std::byte> _sending;   // 보내는 중인 것(완료되면 _sendQueue 와 바꾼다. 용량은 남아 재할당 없음)
         std::size_t _sendOffset{};         // _sending 에서 이미 보낸 바이트(일부만 보내고 완료된 경우)
-        bool _sendPosted{};                // WSASend 가 걸려 있다(완료를 Lane 에서 처리할 때까지)
-        bool _flushPosted{};               // Flush 일을 Lane 에 넣었고 아직 돌지 않았다
+        // _sending 의 크기(잠금 안에서 상한 검사에 쓴다). 일부만 보냈어도 끝날 때까지 버퍼를 쥐므로 전부 센다(리뷰 G05)
+        std::size_t _sendingBytes{};
+        bool _sendPosted{};  // WSASend 가 걸려 있다(완료를 Lane 에서 처리할 때까지)
+        bool _flushPosted{}; // Flush 일을 Lane 에 넣었고 아직 돌지 않았다
         std::size_t _maxPendingRecvBytes;
         std::atomic<std::size_t>
             _pendingRecvBytes{}; // PacketDispatcher 가 넘겼지만 아직 처리되지 않은 바이트(Codex 리뷰)

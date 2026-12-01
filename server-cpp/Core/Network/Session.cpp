@@ -119,7 +119,7 @@ namespace Network
             {
                 return false;
             }
-            if (_sendQueue.size() + packet.size() > _maxSendQueueBytes)
+            if (_sendingBytes + _sendQueue.size() + packet.size() > _maxSendQueueBytes) // 보내는 중인 것까지 센다
             {
                 overflow = true;
             }
@@ -157,6 +157,7 @@ namespace Network
             }
             _sendPosted = true;
             std::swap(_sendQueue, _sending); // _sending 은 비어 있었다(걸린 송신이 없으므로)
+            _sendingBytes = _sending.size();
         }
         PostSend();
     }
@@ -314,6 +315,7 @@ namespace Network
         _sendOffset = 0;
         {
             const std::scoped_lock lock{_sendMutex};
+            _sendingBytes = _sendQueue.size(); // 아래에서 _sending 이 된다(비었으면 0)
             if (_sendQueue.empty())
             {
                 _sendPosted = false;
