@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -306,6 +307,44 @@ TEST(Session, PeerCloseNotifiesOnceAndFreesSession)
     EXPECT_TRUE(WaitUntil([&] { return server.AllSessionsGone(); }));
     const std::scoped_lock lock{server.events.mutex};
     EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::Closed});
+}
+
+// 상대가 먼저 닫아 끊기기 시작한 뒤(IsConnected false)에 부른 Disconnect 는 이유를 바꾸지 않는다(리뷰 G48). 다른
+// 스레드가 IsConnected 를 계속 보다가 false 가 되는 순간 Disconnect 를 부른다. Finish 가 끊는 중 표시와 이유 읽기
+// 사이에 CancelIoEx·shutdown 을 부르므로, 이유를 먼저 적지 않으면 그 사이에 Requested 가 끼어든다.
+TEST(Session, DisconnectAfterPeerCloseKeepsClosedReason)
+{
+    constexpr auto Rounds = int32_t{20};
+    Server server;
+    for (auto round = int32_t{0}; round < Rounds; ++round)
+    {
+        auto client = Connect(server.listener->Port());
+        ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == static_cast<std::size_t>(round) + 1; }));
+        const auto session = server.SessionAt(static_cast<std::size_t>(round));
+        ASSERT_NE(session, nullptr);
+        auto spinner = std::async(std::launch::async,
+                                  [&session]
+                                  {
+                                      const auto deadline = std::chrono::steady_clock::now() + 5s;
+                                      while (session->IsConnected())
+                                      {
+                                          if (std::chrono::steady_clock::now() > deadline)
+                                          {
+                                              return false;
+                                          }
+                                      }
+                                      session->Disconnect(); // 이미 끊기는 중: 이유는 Closed 로 남아야 한다
+                                      return true;
+                                  });
+        client.Close(); // 상대가 먼저 닫는다
+        ASSERT_EQ(spinner.wait_for(10s), std::future_status::ready);
+        ASSERT_TRUE(spinner.get());
+        ASSERT_TRUE(
+            WaitUntil([&] { return server.events.disconnectCount.load() == static_cast<uint32_t>(round) + 1; }));
+    }
+    const std::scoped_lock lock{server.events.mutex};
+    const auto requested = std::ranges::count(server.events.reasons, DisconnectReason::Requested);
+    EXPECT_EQ(requested, 0) << "Requested in " << requested << " of " << Rounds << " rounds (peer closed first)";
 }
 
 TEST(Session, BadPacketDisconnects)

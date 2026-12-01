@@ -246,6 +246,10 @@ namespace Network
     // 이유를 알린다. 걸린 송신이 남아 있으면 취소한다(상대가 받지 않으면 송신이 세션을 계속 붙잡는다).
     void Session::Finish(const DisconnectReason reason, const uint32_t osError)
     {
+        // 자기 이유도 Close 처럼 끊는 중 표시보다 먼저 적는다. 표시만 하고 적지 않으면, 그 뒤 이유를 읽기 전에 다른
+        // 스레드의 Disconnect 가 빈 칸에 Requested 를 적는다(리뷰 G48).
+        auto none = uint64_t{0};
+        _closeCause.compare_exchange_strong(none, EncodeCause(reason, osError), std::memory_order_acq_rel);
         if (!_disconnecting.exchange(true, std::memory_order_acq_rel))
         {
             CancelAll();
