@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -174,4 +175,32 @@ TEST(TimerHeap, StaysCorrectAfterManyCancels)
     EXPECT_EQ(heap.NextDue(), Start + 1s);
     heap.RunDue(Start + 1h);
     EXPECT_EQ(ran, (std::vector<int32_t>{1, 2}));
+}
+
+// 리뷰 G13: 일이 예외를 던지면 RunDue 가 그대로 던지고, 던진 일(주기 일이어도)은 사라진다. 남은 일은 그대로 있고,
+// 다시 RunDue 를 불러도 된다(실행 중 표시가 남아 ASSERT 에 걸리지 않는다).
+TEST(TimerHeap, ThrowingJobIsDroppedAndHeapStaysUsable)
+{
+    TimerHeap heap;
+    std::vector<std::string> ran;
+    const auto once = heap.Add(Start + 1s, [] { throw std::runtime_error{"once"}; });
+    const auto periodic = heap.Add(Start + 2s, [] { throw std::runtime_error{"periodic"}; }, 1s);
+    heap.Add(Start + 3s, [&] { ran.emplace_back("3s"); });
+
+    EXPECT_THROW(heap.RunDue(Start + 1s), std::runtime_error); // 한 번짜리가 던짐
+    EXPECT_EQ(heap.Size(), 2U);
+    EXPECT_EQ(heap.NextDue(), Start + 2s);
+    EXPECT_FALSE(heap.Cancel(once));
+
+    EXPECT_THROW(heap.RunDue(Start + 2s), std::runtime_error); // 주기 일이 던짐: 다시 넣지 않는다
+    EXPECT_EQ(heap.Size(), 1U);
+    EXPECT_EQ(heap.NextDue(), Start + 3s);
+    EXPECT_FALSE(heap.Cancel(periodic));
+
+    EXPECT_EQ(heap.RunDue(Start + 10s), 1U); // 남은 일은 돈다(주기 일은 더 돌지 않는다)
+    EXPECT_EQ(ran, (std::vector<std::string>{"3s"}));
+    heap.Add(Start + 11s, [&] { ran.emplace_back("11s"); });
+    EXPECT_EQ(heap.RunDue(Start + 11s), 1U);
+    EXPECT_EQ(ran, (std::vector<std::string>{"3s", "11s"}));
+    EXPECT_EQ(heap.Size(), 0U);
 }
