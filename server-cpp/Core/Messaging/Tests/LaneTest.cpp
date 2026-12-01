@@ -1,10 +1,14 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <future>
 #include <latch>
+#include <memory>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -256,4 +260,82 @@ TEST(Lane, PooledKeepsOrderAcrossProducers)
     {
         ASSERT_EQ(seen[static_cast<std::size_t>(i)], i);
     }
+}
+
+// 리뷰 G54: 풀 Lane 의 Stop 경로. 생산자 둘이 계속 넣고(일 일부는 자기 Lane 에 다시 넣어
+// 묶음 사이 다시 줄에 서는 경로를 탄다) 그동안 여러 스레드가 동시에 Stop 하고, Stop 이 돌아오면
+// 바로 Lane 을 지운다. 받아 준 일(Post 가 true)은 모두 돌아야 하고, 멈추거나 지운 Lane 을 건드리면
+// 안 된다. 멈추면 실패로 끝나게 본문을 따로 돌려 시간 제한을 둔다(멈추면 풀을 지울 수 없으므로
+// 일부러 지우지 않는다).
+TEST(Lane, PooledConcurrentStopWhileRunningAndDestroy)
+{
+    constexpr auto Rounds = int32_t{200};
+    constexpr auto Producers = int32_t{2};
+    constexpr auto Stoppers = int32_t{3};
+    auto* pool = new Messaging::WorkerPool("Test", 2);
+    auto result = std::make_shared<std::promise<std::string>>();
+    auto future = result->get_future();
+    std::thread{[pool, result]
+                {
+                    for (auto round = int32_t{0}; round < Rounds; ++round)
+                    {
+                        std::atomic<int32_t> accepted{0};
+                        std::atomic<int32_t> ran{0};
+                        auto lane = std::make_unique<Lane>("Pooled", *pool);
+                        std::latch start{Producers + Stoppers};
+                        {
+                            std::vector<std::jthread> threads;
+                            for (auto p = int32_t{0}; p < Producers; ++p)
+                            {
+                                threads.emplace_back(
+                                    [&]
+                                    {
+                                        start.arrive_and_wait();
+                                        for (auto n = int32_t{0};; ++n)
+                                        {
+                                            auto* const target = lane.get();
+                                            const auto posted = target->Post(
+                                                [&, target, n]
+                                                {
+                                                    ran.fetch_add(1);
+                                                    if (n % 4 == 0 && target->Post([&ran] { ran.fetch_add(1); }))
+                                                    {
+                                                        accepted.fetch_add(1);
+                                                    }
+                                                });
+                                            if (!posted)
+                                            {
+                                                break;
+                                            }
+                                            accepted.fetch_add(1);
+                                        }
+                                    });
+                            }
+                            for (auto s = int32_t{0}; s < Stoppers; ++s)
+                            {
+                                threads.emplace_back(
+                                    [&]
+                                    {
+                                        start.arrive_and_wait();
+                                        std::this_thread::sleep_for(std::chrono::microseconds{200});
+                                        lane->Stop();
+                                    });
+                            }
+                        } // 모두 join: 모든 Stop 이 돌아왔고 생산자는 false 를 받고 끝남
+                        if (ran.load() != accepted.load())
+                        {
+                            result->set_value(
+                                std::format("round {}: ran {} != accepted {}", round, ran.load(), accepted.load()));
+                            return;
+                        }
+                        lane.reset(); // Stop 직후 바로 지운다
+                    }
+                    result->set_value("");
+                }}
+        .detach();
+    const auto finished = future.wait_for(std::chrono::seconds{30}) == std::future_status::ready;
+
+    ASSERT_TRUE(finished) << "30초 안에 끝나지 않음(Stop 이 멈춤)";
+    EXPECT_EQ(future.get(), "");
+    delete pool;
 }
