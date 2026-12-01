@@ -12,15 +12,19 @@ public class PacketDispatcherTest
 {
     private const ushort EchoId = 0x0101;
     private const ushort RecordId = 0x0102;
+    private const ushort ClosedLaneId = 0x0103;
 
     // 받기 루프의 OnPacket 이 Dispatcher 에 넘기고, 모르는 번호면 끊는다(서버가 할 일).
     private sealed class DispatchEvents(PacketDispatcher dispatcher) : ISessionEvents
     {
         private int _unknown;
+        private int _rejectedKept;
         private int _disconnects;
         private int _lastReason;
 
         public int Unknown => Volatile.Read(ref _unknown);
+        public int RejectedKept => Volatile.Read(ref _rejectedKept);
+        public ushort KeepOnRejectId { get; set; } // 이 번호는 넘기지 못해도 끊지 않고 세기만 한다(0 = 없음). Open 전에 정한다
         public int Disconnects => Volatile.Read(ref _disconnects);
         public DisconnectReason LastReason => (DisconnectReason)Volatile.Read(ref _lastReason);
 
@@ -28,6 +32,11 @@ public class PacketDispatcherTest
         {
             if (!dispatcher.TryDispatch(session, header, body))
             {
+                if (KeepOnRejectId != 0 && header.Id == KeepOnRejectId)
+                {
+                    Interlocked.Increment(ref _rejectedKept);
+                    return;
+                }
                 Interlocked.Increment(ref _unknown);
                 session.Disconnect();
             }
@@ -270,5 +279,59 @@ public class PacketDispatcherTest
         {
             release.Set(); // 확인이 실패해도 멈춘 처리 함수를 풀어 준다(그룹이 멈출 때 기다리지 않게)
         }
+    }
+
+    // 처리가 끝난 패킷의 몫은 상한에서 돌려받는다(리뷰 G18): 상한 1KB 에서 104바이트 패킷을 5개씩 보내고 처리되기를 기다리기를
+    // 50번(합 26,000바이트 = 상한의 25배) 해도 끊기지 않는다. 처리 뒤 ReleaseRecv 가 빠지면 10번째 패킷에서 RecvOverflow 로 끊긴다.
+    [Fact]
+    public async Task ProcessedPacketsReturnPendingBudget()
+    {
+        const int Batches = 50;
+        const int PerBatch = 5; // 처리 직후 아직 돌려받기 전인 1개를 더해도 6 x 104 = 624 < 1024
+        await using var server = new Server { MaxPendingRecvBytes = 1024 };
+        var handled = 0;
+        server.Dispatcher.Register(RecordId, server.Basic, (_, _, _) => Interlocked.Increment(ref handled));
+        server.Open();
+        using var client = await Connect(server.Port);
+        var packet = Packet(RecordId, new byte[100]);
+        for (var b = 1; b <= Batches; b++)
+        {
+            for (var i = 0; i < PerBatch; i++)
+            {
+                await Send(client, packet);
+            }
+            var expected = b * PerBatch;
+            Assert.True(await WaitUntil(() => Volatile.Read(ref handled) == expected || server.Events.Disconnects != 0),
+                        $"batch {b}: handled {Volatile.Read(ref handled)}");
+            Assert.Equal(0, server.Events.Disconnects);
+        }
+        Assert.Equal(Batches * PerBatch, Volatile.Read(ref handled));
+    }
+
+    // Lane 이 멈춰 넘기지 못한 패킷의 몫도 돌려받는다(리뷰 G18): 멈춘 그룹에 등록한 번호를 50번(5,200바이트 > 상한 1KB) 보내도
+    // RecvOverflow 로 끊기지 않고, 그 뒤 정상 번호가 처리된다. 거절 뒤 ReleaseRecv 가 빠지면 10번째에서 끊긴다.
+    [Fact]
+    public async Task LaneRejectReturnsPendingBudget()
+    {
+        var closed = new LaneGroup(1);
+        await closed.DisposeAsync(); // 멈춘 그룹: TryPost 가 false
+        await using var server = new Server { MaxPendingRecvBytes = 1024 };
+        server.Events.KeepOnRejectId = ClosedLaneId;
+        var handled = 0;
+        server.Dispatcher.Register(ClosedLaneId, closed, (_, _, _) => { });
+        server.Dispatcher.Register(RecordId, server.Basic, (_, _, _) => Interlocked.Increment(ref handled));
+        server.Open();
+        using var client = await Connect(server.Port);
+        var rejected = Packet(ClosedLaneId, new byte[100]);
+        for (var i = 0; i < 50; i++)
+        {
+            await Send(client, rejected);
+        }
+        Assert.True(await WaitUntil(() => server.Events.RejectedKept == 50 || server.Events.Disconnects != 0),
+                    $"rejected {server.Events.RejectedKept}");
+        Assert.Equal(0, server.Events.Disconnects);
+        await Send(client, Packet(RecordId, new byte[100]));
+        Assert.True(await WaitUntil(() => Volatile.Read(ref handled) == 1));
+        Assert.Equal(0, server.Events.Disconnects);
     }
 }
