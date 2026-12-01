@@ -49,6 +49,43 @@ public sealed class LatencyHistogramTest
         Assert.Equal(50_000_000, snapshot.Max);
         Assert.Equal(snapshot.Max, snapshot.P999);
     }
+
+    // 리뷰 G50(C++ SmallValuesAreExact 와 같은 값·기대): 16 미만은 값 그대로의 칸이라 분위수가 정확하다
+    [Fact]
+    public void SmallValuesAreExact()
+    {
+        var histogram = new LatencyHistogram();
+        for (var value = 1L; value <= 10; value++)
+        {
+            histogram.Record(value);
+        }
+
+        var snapshot = histogram.Snapshot();
+
+        Assert.Equal(10, snapshot.Count);
+        Assert.Equal(55, snapshot.Sum);
+        Assert.Equal(5, snapshot.P50);
+        Assert.Equal(9, snapshot.P90);
+        Assert.Equal(10, snapshot.Max);
+    }
+
+    // 리뷰 G50(C++ NegativeAndHugeValues 와 같은 값·기대): 음수는 0 으로, 2^36ns 넘는 값은 마지막 칸으로 가고 max 는 정확하다
+    [Fact]
+    public void NegativeAndHugeValues()
+    {
+        const long HundredSeconds = 100_000_000_000;
+        var histogram = new LatencyHistogram();
+        histogram.Record(-5);
+        histogram.Record(HundredSeconds);
+
+        var snapshot = histogram.Snapshot();
+
+        Assert.Equal(2, snapshot.Count);
+        Assert.Equal(HundredSeconds, snapshot.Sum); // 음수는 합에도 0 으로 들어간다
+        Assert.Equal(HundredSeconds, snapshot.Max);
+        Assert.Equal(0, snapshot.P50);
+        Assert.Equal(snapshot.Max, snapshot.P99);
+    }
 }
 
 public sealed class MetricsCollectorTest
