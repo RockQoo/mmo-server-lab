@@ -245,6 +245,35 @@ public class SessionTest
         Assert.Equal([DisconnectReason.Requested], server.Events.Reasons);
     }
 
+    // OnPacket 에서 서버 쪽 소켓을 밖에서 닫는다(다음 받기가 IOException(안쪽 ObjectDisposedException) 을 던진다).
+    private sealed class DisposeSocketEvents : ISessionEvents
+    {
+        public Socket? Socket { get; set; }
+        public ConcurrentQueue<DisconnectReason> Reasons { get; } = new();
+
+        public void OnPacket(Session session, PacketHeader header, ReadOnlySequence<byte> body) => Socket?.Dispose();
+
+        public void OnDisconnected(Session session, DisconnectReason reason, SocketError socketError) => Reasons.Enqueue(reason);
+    }
+
+    // 받기 루프가 예상한 소켓 오류가 아닌 예외로 끝나도 OnDisconnected 는 한 번 온다(조용히 사라지지 않는다, 리뷰 G12).
+    [Fact]
+    public async Task UnexpectedReceiveExceptionStillNotifiesDisconnect()
+    {
+        var events = new DisposeSocketEvents();
+        await using var listener = Listener.Open("127.0.0.1", 0, socket =>
+        {
+            events.Socket = socket;
+            Session.Start(socket, events);
+        });
+        using var client = await Connect(listener.Port);
+        Assert.True(await WaitUntil(() => events.Socket is not null));
+        await Send(client, Packet(0x0101));
+        Assert.True(await WaitUntil(() => !events.Reasons.IsEmpty), "OnDisconnected not called");
+        await Task.Delay(100, TestContext.Current.CancellationToken); // 두 번째 알림이 온다면 올 시간
+        Assert.Single(events.Reasons);
+    }
+
     // 여러 클라이언트가 동시에 많이 보내도 빠짐없이 받고, 모두 닫으면 모두 끊김을 알린다.
     [Fact]
     public async Task ManyClientsConcurrently()

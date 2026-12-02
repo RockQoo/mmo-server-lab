@@ -175,6 +175,14 @@ public sealed class Session
             reason = DisconnectReason.Error;
             error = ex.SocketErrorCode;
         }
+#pragma warning disable CA1031 // 모든 예외를 잡지 마라: 그 밖의 예외(소켓이 밖에서 닫힘 등)도 이 세션만 끊고 알린다
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+            // 세션 하나의 예외는 그 세션만 책임진다(리뷰 G12). 서버는 계속 돈다. OnPacket 예외는 여기 오지 않는다(FailFast)
+            reason = DisconnectReason.Error;
+            error = SocketError.SocketError;
+        }
         Interlocked.Exchange(ref _disconnecting, 1);
         if (Interlocked.Read(ref _closeCause) is var cause and not 0)
         {
@@ -297,6 +305,12 @@ public sealed class Session
         catch (ObjectDisposedException)
         {
             // 수신 루프가 소켓을 닫았다(끊는 중)
+        }
+#pragma warning disable CA1031 // 모든 예외를 잡지 마라: 그 밖의 예외도 이 세션만 끊는다(리뷰 G12, 수신 루프와 같다)
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+            Close(DisconnectReason.Error, SocketError.SocketError);
         }
         await reader.CompleteAsync().ConfigureAwait(false);
     }
