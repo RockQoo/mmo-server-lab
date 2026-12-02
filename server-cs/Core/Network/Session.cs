@@ -183,6 +183,9 @@ public sealed class Session
             reason = DisconnectReason.Error;
             error = SocketError.SocketError;
         }
+        // 자기 이유도 Close 처럼 끊는 중 표시보다 먼저 적는다. 표시만 하고 적지 않으면, 이유를 읽기 전에 다른 스레드의
+        // Disconnect 가 빈 칸에 Requested 를 적는다(리뷰 G48·R1-4, C++ Session::Finish 와 같다)
+        Interlocked.CompareExchange(ref _closeCause, ((long)error << 32) | (uint)reason, 0);
         Interlocked.Exchange(ref _disconnecting, 1);
         if (Interlocked.Read(ref _closeCause) is var cause and not 0)
         {
