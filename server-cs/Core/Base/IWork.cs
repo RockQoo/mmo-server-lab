@@ -12,6 +12,8 @@ namespace Base;
 //
 // Apply 는 직접 부르지 않는다. UnitOfWork.Add 가 부르고 바로 목록에 넣는다("적용한 것 = 목록에 있는 것").
 // Rollback 은 실패했을 때 UnitOfWork 가 역순으로 부른다.
+// Apply 는 던지지 않게 쓴다: 던지면 UnitOfWork.Add 가 프로세스를 끝낸다(Environment.FailFast, 리뷰 G10·결정 006).
+// 앞서 적용한 변경이 실패 표시 없이 성공으로 확정되는 것을 막는다.
 public interface IWork
 {
     // 메모리에 적용한다(검사는 끝난 뒤다)

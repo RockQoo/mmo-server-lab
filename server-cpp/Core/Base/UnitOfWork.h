@@ -46,9 +46,12 @@ namespace Base
 
         // 검사가 끝난 뒤에 부른다. Work 를 만들고 Apply 한 뒤 목록에 넣는다. 적용과 기록이 한 곳이라 적용하고 기록을
         // 빠뜨리는 일이 없다. 실패 표시(SetErrorCode) 뒤에 부르면 ASSERT(실패한 요청에 변경을 더하는 코드 실수).
+        // noexcept: Work 생성·자리 잡기·Apply 가 던지면 프로세스가 끝난다. 예외가 스코프를 빠져나가면 파생 소멸자가
+        // 실패 표시 없이 결말을 내 앞서 적용한 변경이 성공으로 확정되기 때문이다(리뷰 G10, Work.h·결정 006). 예외가
+        // 나가면 끝나는 것이 의도라 clang-tidy 의 예외 탈출 검사를 이 함수에서만 끈다.
         template <typename T, typename... Args>
             requires std::derived_from<T, Work>
-        T& Add(Args&&... args)
+        T& Add(Args&&... args) noexcept // NOLINT(bugprone-exception-escape)
         {
             ASSERT(!HasError(), "SetErrorCode 뒤에 Add");
             auto work = std::make_unique<T>(std::forward<Args>(args)...);

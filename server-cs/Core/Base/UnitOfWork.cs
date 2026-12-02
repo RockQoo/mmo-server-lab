@@ -42,10 +42,21 @@ public abstract class UnitOfWork : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(work);
         Trace.Assert(!HasError, "UnitOfWork.Add after SetErrorCode");
-        // 자리를 먼저 잡는다: Apply 뒤 Add 가 할당에 실패하면 적용만 되고 기록이 빠진다
-        _works.EnsureCapacity(_works.Count + 1);
-        work.Apply();
-        _works.Add(work);
+        try
+        {
+            // 자리를 먼저 잡는다: Apply 뒤 Add 가 할당에 실패하면 적용만 되고 기록이 빠진다
+            _works.EnsureCapacity(_works.Count + 1);
+            work.Apply();
+            _works.Add(work);
+        }
+#pragma warning disable CA1031 // 모든 예외를 잡지 마라: 잡아서 계속하려는 것이 아니라 프로세스를 끝내려는 것이다
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            // 예외를 그대로 두면 using 의 Dispose → Finish 가 실패 표시 없이 돌아, 앞서 적용한 변경이 성공으로 확정된다
+            // (리뷰 G10). 던진 Work 가 반쯤 바꾼 값도 되돌릴 수 없다. C++ Add 의 noexcept 와 같다(결정 006)
+            Environment.FailFast("UnitOfWork.Add: IWork.Apply threw an exception", ex);
+        }
         return work;
     }
 

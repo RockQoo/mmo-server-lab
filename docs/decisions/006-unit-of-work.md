@@ -70,6 +70,10 @@ C# 은 `abstract class Task` 에 `abstract Apply / Rollback` 을 둔다(같은 �
   바이트**를 DB 저장과 응답이 같이 쓴다.
 - C# 에는 정해진 시점에 부르는 소멸자가 없어 `using var uow = ...`(`IDisposable.Dispose`)에서 결말을 낸다. `using` 을
   빼먹는 실수는 분석기 경고(CA2000)로 막는다.
+- **Apply·Rollback 은 던지지 않는다(2026-12-02, 리뷰 G10).** Add 안에서 예외가 나면 프로세스를 끝낸다(C++ 은 `Add` 가
+  `noexcept`, C# 은 `Environment.FailFast`). 예외를 그대로 두면 스코프를 빠져나가며 결말이 실패 표시 없이 돌아, 앞서
+  적용한 변경이 성공으로 확정된다(예: 골드 차감은 확정, 아이템 지급은 없음). 던진 Work 가 자기 안에서 반쯤 바꾼 값은 어느
+  방법으로도 되돌릴 수 없어, 틀어진 상태로 계속 도는 것보다 덤프를 남긴다(Rollback 과 같은 생각).
 
 ### 플레이어 순서 규칙
 

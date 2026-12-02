@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -139,6 +140,26 @@ namespace
         std::string _prev{};
     };
 
+    // Apply 가 던지는 Work(리뷰 G10: 할당 실패, 컨테이너 예외 등)
+    class ThrowingWork final : public Base::Work
+    {
+    public:
+        ThrowingWork() noexcept = default;
+        ~ThrowingWork() override = default;
+        ThrowingWork(const ThrowingWork&) = delete;
+        ThrowingWork& operator=(const ThrowingWork&) = delete;
+        ThrowingWork(ThrowingWork&&) = delete;
+        ThrowingWork& operator=(ThrowingWork&&) = delete;
+
+        void Apply() override
+        {
+            throw std::runtime_error("apply failed");
+        }
+        void Rollback() override
+        {
+        }
+    };
+
     enum class TestError : int32_t
     {
         Success = 0,
@@ -272,4 +293,19 @@ TEST(UnitOfWorkTest, ManyWorksAllRollBack)
     }
     EXPECT_EQ(player.gold, 1000);
     EXPECT_EQ(player.rollbackLog.size(), 100u);
+}
+
+// 두 번째 Apply 가 던지면 프로세스가 끝난다(리뷰 G10). 예외가 스코프를 빠져나가면 파생 소멸자가 실패 표시 없이 결말을
+// 내 앞서 적용한 골드 차감이 성공으로 확정되기 때문이다(Add 가 noexcept, Work.h·결정 006). 수정 전에는 예외가 나와 골드
+// 700 이 성공으로 남았다.
+TEST(UnitOfWorkDeathTest, ApplyThatThrowsEndsProcess)
+{
+    EXPECT_DEATH(
+        {
+            FakePlayer player;
+            TestUnitOfWork uow(RequestId);
+            uow.Add<GoldWork>(player, -300);
+            uow.Add<ThrowingWork>();
+        },
+        "");
 }

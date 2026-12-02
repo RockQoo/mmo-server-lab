@@ -15,8 +15,10 @@ namespace Base
     //     };
     //
     // Apply 는 직접 부르지 않는다. UnitOfWork::Add 가 부르고 바로 목록에 넣는다("적용한 것 = 목록에 있는 것").
-    // Rollback 은 UnitOfWork 가 실패했을 때 역순으로 부른다. 던지지 않게 쓴다(던지면 프로세스가 끝난다: 반쯤 되돌린
-    // 상태로 계속 도는 것보다 덤프를 남기는 편이 낫다, Lane 과 같은 생각).
+    // Rollback 은 UnitOfWork 가 실패했을 때 역순으로 부른다.
+    // Apply·Rollback 모두 던지지 않게 쓴다(던지면 프로세스가 끝난다: Add·Rollback 이 noexcept). Apply 예외를 그대로
+    // 두면 앞서 적용한 변경이 성공으로 확정되고(리뷰 G10), 반쯤 되돌린 상태로 계속 도는 것보다 덤프를 남기는 편이
+    // 낫다(Lane 과 같은 생각, 결정 006).
     class Work
     {
     public:
