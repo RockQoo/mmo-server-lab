@@ -186,8 +186,16 @@ namespace Network
         // Scheduler 는 우리 잠금 밖에서 부른다(취소·멈춤으로 일을 치울 때 Scheduler 잠금 안에서 FinishRetry 가 우리
         // 잠금을 잡을 수 있다). 등록에 실패하면(Scheduler 멈춤) 일이 바로 사라져 FinishRetry 가 불린다.
         const auto id = _scheduler.After(_retryInterval, _retryLane, [token = RetryToken{*this}] { token.Fire(); });
-        const std::scoped_lock lock{_mutex};
-        _retryId = id;
+        {
+            const std::scoped_lock lock{_mutex};
+            if (!_closing)
+            {
+                _retryId = id;
+                return;
+            }
+        }
+        static_cast<void>(
+            _scheduler.Cancel(id)); // 틈에 Stop 이 왔다: 그 Stop 은 이 번호를 못 봤으니 여기서 취소(리뷰 G52)
     }
 
     void Connector::OnConnected(IoOperation& operation, uint32_t /*bytes*/, const uint32_t error)
