@@ -1,7 +1,7 @@
 namespace Base.Tests;
 
-// C++ UnitOfWorkTest 와 같은 내용. 실패 표시 뒤 Add·성공(0) 표시의 Trace.Assert(FailFast)는 프로세스를 끝내 xUnit 으로
-// 확인할 수 없다(AssertTest 주석과 같은 이유).
+// C++ UnitOfWorkTest 와 같은 내용. 실패 표시 뒤 Add·성공(0) 표시·같은 인스턴스 두 번 Add(리뷰 G41)의 Trace.Assert 와 Apply 예외의
+// FailFast(리뷰 G10)는 프로세스를 끝내 xUnit 으로 확인할 수 없다(AssertTest 주석과 같은 이유).
 public class UnitOfWorkTest
 {
     private static readonly Ruid s_requestId = new(12345);

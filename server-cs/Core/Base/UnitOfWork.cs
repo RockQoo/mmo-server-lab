@@ -34,7 +34,7 @@ public abstract class UnitOfWork : IDisposable
     public bool IsEmpty => _works.Count == 0;
     public int Count => _works.Count;
 
-    // 검사가 끝난 뒤에 부른다. Apply 한 뒤 목록에 넣는다(적용과 기록이 한 곳). 실패 표시 뒤에 부르면 Trace.Assert.
+    // 검사가 끝난 뒤에 부른다. Apply 한 뒤 목록에 넣는다(적용과 기록이 한 곳). 실패 표시 뒤·같은 인스턴스를 두 번 부르면 Trace.Assert.
     // Dispose(결말) 뒤에 부르면 Apply 전에 ObjectDisposedException: 결말이 다시 오지 않아 메모리만 바뀐다(Codex 리뷰 R2).
     public T Add<T>(T work)
         where T : IWork
@@ -42,6 +42,9 @@ public abstract class UnitOfWork : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(work);
         Trace.Assert(!HasError, "UnitOfWork.Add after SetErrorCode");
+        // 같은 인스턴스를 두 번 넣으면 두 번째 Apply 가 되돌릴 값을 덮어 처음 값을 잃는다(리뷰 G41). C++ 은 Add 가 매번
+        // 새로 만들어 생길 수 없다. 요청 하나의 Work 는 몇 개라 참조 비교 비용은 작다(안전 > 성능)
+        Trace.Assert(!ContainsInstance(work), "UnitOfWork.Add of the same IWork instance twice");
         try
         {
             // 자리를 먼저 잡는다: Apply 뒤 Add 가 할당에 실패하면 적용만 되고 기록이 빠진다
@@ -95,6 +98,19 @@ public abstract class UnitOfWork : IDisposable
         }
 
         _works.Clear();
+    }
+
+    // Equals 를 바꾼 IWork(record 등)도 값이 아니라 인스턴스로 본다
+    private bool ContainsInstance(IWork work)
+    {
+        foreach (var added in _works)
+        {
+            if (ReferenceEquals(added, work))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     protected virtual void Dispose(bool disposing)
