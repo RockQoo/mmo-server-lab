@@ -135,7 +135,7 @@ td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-n
 <rect class="d-ok" x="830" y="36" width="150" height="50" rx="8"/><text class="d-t" x="905" y="58" text-anchor="middle">9·10 발견</text><text class="d-m" x="905" y="76" text-anchor="middle">클로저, 직렬화</text>
 <path class="d-line" d="M160,61 L178,61"/><path class="d-line" d="M320,61 L338,61"/><path class="d-line" d="M480,61 L498,61"/><path class="d-line" d="M640,61 L658,61"/><path class="d-line" d="M810,61 L828,61"/>
 <text class="d-t" x="20" y="134" font-weight="600">앞으로 (⬜)</text>
-<rect class="d-box" x="20" y="146" width="150" height="50" rx="8" stroke-dasharray="5 4"/><text class="d-t" x="95" y="168" text-anchor="middle">A 풀 벤치 N:M</text><text class="d-m" x="95" y="186" text-anchor="middle">틀 완료, 결과 남음</text>
+<rect class="d-box" x="20" y="146" width="150" height="50" rx="8" stroke-dasharray="5 4"/><text class="d-t" x="95" y="168" text-anchor="middle">A 풀 벤치 N:M</text><text class="d-m" x="95" y="186" text-anchor="middle">측정 완료, 판단 남음</text>
 <rect class="d-ok" x="190" y="146" width="150" height="50" rx="8"/><text class="d-t" x="265" y="168" text-anchor="middle">B Lane 큐 개선</text><text class="d-m" x="265" y="186" text-anchor="middle">1.6→1.17배, 1단계 끝</text>
 <rect class="d-box" x="360" y="146" width="150" height="50" rx="8" stroke-dasharray="5 4"/><text class="d-t" x="435" y="168" text-anchor="middle">C BufferPool 인라인</text><text class="d-m" x="435" y="186" text-anchor="middle">ObjectPool급으로</text>
 <rect class="d-ok" x="530" y="146" width="150" height="50" rx="8"/><text class="d-t" x="605" y="168" text-anchor="middle">D 직렬화 비용</text><text class="d-m" x="605" y="186" text-anchor="middle">789→13ns, 끝</text>
@@ -337,6 +337,7 @@ td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-n
 <tr><td>객체 + <code>new</code></td><td class="num">20ns</td><td class="num">61ns</td><td class="num">65ns</td></tr>
 <tr><td>직렬화한 바이트</td><td class="num">72ns</td><td class="num">112ns</td><td class="num">1,751ns</td></tr>
 </table></div>
+<p class="muted"><strong>바로잡음(2026-12-03, 리뷰 G14):</strong> 위 바이트 수치는 직렬화 최적화(<a href="performance.html#c10">사례 10</a>) 전 값이다. 지금 코드로 다시 재니 C++ 큐 없는 비용은 Inventory 바이트 160ns(Pool 27ns, 약 6배), Chat 107ns, Move 20ns다. 큐를 거친 처리량에서 Inventory 바이트/객체는 C++ 0.82~2.96배(4:4·8:4는 바이트가 조금 빠름), C# 1.24~2.33배라 "3~13배"·"수십 배"는 더는 맞지 않는다. "같은 프로세스는 객체"를 유지할지는 다시 판단한다(<a href="../decisions/002-message-queue-object-vs-bytes.md">결정 002</a> "후속: 직렬화 최적화 뒤 다시 잼").</p>
 <p class="talk"><b>30초 답변.</b> 같은 프로세스 안 메시지를 객체로 넘길지 직렬화해서 넘길지 C++과 C# 둘 다 재 봤습니다. 객체는 크기와 상관없이 포인터만 넘기고, 직렬화는 최소 두 번 복사합니다. 970바이트 메시지에서 직렬화가 수십 배 비싸서, 같은 프로세스는 객체로 넘기고 직렬화는 네트워크나 서버 간 통신에만 쓰기로 했습니다.</p>
 </div>
 
@@ -915,7 +916,7 @@ static Action ToJob(Action&lt;Envelope&gt; h, Envelope e)
 <h2 id="plan">앞으로 할 것</h2>
 
 <div class="card plan">
-<div class="case-head"><h3>A. 풀 벤치마크를 N:M으로</h3><span class="tag plan">틀 완료 · 결과 기록 남음</span></div>
+<div class="case-head"><h3>A. 풀 벤치마크를 N:M으로</h3><span class="tag plan">측정 완료 · 판단 남음</span></div>
 <p>풀의 <code>CrossThread</code> 측정은 지금 서로 독립된 1:1 쌍이다(빌리는 수 = 반납하는 수). 실무는 비율이 다르다. 생산자 4개가 빌리고 Lane 1개가 반납하면 Lane의 캐시는 늘 넘치고 생산자의 캐시는 늘 빈다. 거의 모든 호출이 전역 mutex를 거친다(사례 3의 압박이 더 세진다).</p>
 <div class="diagram">
 <svg viewBox="0 0 900 170" role="img" aria-label="지금은 1:1 쌍 네 개, 바꿀 모양은 생산자 넷이 소비자 하나에 반납하는 4:1">
@@ -935,7 +936,58 @@ static Action ToJob(Action&lt;Envelope&gt; h, Envelope e)
 </svg>
 </div>
 <p class="muted">같은 스레드에서 빌리고 반납하는 <code>SameThread</code> 측정은 그대로 둔다(스레드 캐시 성능을 본다). C#에도 같은 N:M을 더해 C++과 비교한다.</p>
-<p><strong>진행(2026-12-03 확인, 리뷰 G55).</strong> 위 "지금: 독립된 쌍"은 계획을 쓸 때의 모양이다. 측정 틀은 두 언어 모두 만들었다: 빌리는 스레드 N개 → 반납하는 스레드 M개(<code>Bench/RentReturnGrid</code>, 쌍마다 우편함, 64개씩 블록). C++은 <code>ObjectPoolBench</code>·<code>BufferPoolBench</code>의 예전 <code>CrossThread</code>를 이것으로 바꿨고(예전 수치는 bufferpool.html), C#은 <code>RentReturnBench</code>(<code>ArrayPool</code>·<code>DefaultObjectPool</code>·<code>new</code>)다. 조합은 PC의 논리 코어 수 C로 정한다: 여유 1:1·1:C/2·C/2:1·C/4:C/4, 최대 1:C·C:1·C/2:C/2, 초과 1:1.25C·1.25C:1·0.625C:0.625C(논리 16에서 10개). <strong>남은 것:</strong> 10개 조합을 두 언어로 재서 이 카드와 사례 3·4에 적는다(PC가 쉴 때). 지금 문서에 있는 N:M 수치는 C++ ObjectPool의 2/4/8스레드 한 줄(objectpool.html)뿐이다.</p>
+<p><strong>진행(2026-12-03 확인, 리뷰 G55).</strong> 위 "지금: 독립된 쌍"은 계획을 쓸 때의 모양이다. 측정 틀은 두 언어 모두 만들었다: 빌리는 스레드 N개 → 반납하는 스레드 M개(<code>Bench/RentReturnGrid</code>, 쌍마다 우편함, 64개씩 블록). C++은 <code>ObjectPoolBench</code>·<code>BufferPoolBench</code>의 예전 <code>CrossThread</code>를 이것으로 바꿨고(예전 수치는 bufferpool.html), C#은 <code>RentReturnBench</code>(<code>ArrayPool</code>·<code>DefaultObjectPool</code>·<code>new</code>)다. 조합은 PC의 논리 코어 수 C로 정한다: 여유 1:1·1:C/2·C/2:1·C/4:C/4, 최대 1:C·C:1·C/2:C/2, 초과 1:1.25C·1.25C:1·0.625C:0.625C(논리 16에서 10개). 두 언어로 잰 결과는 아래에 있다.</p>
+<p><strong>결과(2026-12-03, d233c02).</strong> 값 = 전체 걸린 시간 / 전체 횟수(빌리기 + 반납 한 쌍, 모든 스레드를 합친 처리량의 역수, ns). 짧을수록 빠르다. C++은 3회 평균, C#은 BenchmarkDotNet 평균(반복 5회). 같은 언어 안에서 풀과 할당 중 빠른 쪽을 굵게 표시했다. 측정 시작 때 CPU 부하 3~10%. 원본은 로컬 <code>.qa/bench-2026-12-03/</code>.</p>
+<p class="cpp"><strong>C++</strong></p>
+<div class="table-wrap"><table>
+<tr><th>N:M</th><th class="num"><code>ObjectPool</code> Plain</th><th class="num"><code>new</code>/<code>delete</code> Plain</th><th class="num"><code>ObjectPool</code> WithList</th><th class="num"><code>new</code>/<code>delete</code> WithList</th><th class="num"><code>BufferPool</code> 1KB</th><th class="num"><code>new</code>/<code>delete</code> 1KB</th><th class="num">틀(Noop)</th></tr>
+<tr><td>1:1</td><td class="num"><strong>14.3</strong></td><td class="num">56.4</td><td class="num"><strong>9.27</strong></td><td class="num">120.1</td><td class="num"><strong>13.3</strong></td><td class="num">47.6</td><td class="num">2.73</td></tr>
+<tr><td>1:8</td><td class="num"><strong>19.5</strong></td><td class="num">52.9</td><td class="num"><strong>21.9</strong></td><td class="num">130.5</td><td class="num"><strong>25.1</strong></td><td class="num">57.8</td><td class="num">0.59</td></tr>
+<tr><td>8:1</td><td class="num"><strong>6.94</strong></td><td class="num">12.9</td><td class="num"><strong>8.07</strong></td><td class="num">34.6</td><td class="num"><strong>9.13</strong></td><td class="num">27.4</td><td class="num">0.40</td></tr>
+<tr><td>4:4</td><td class="num"><strong>7.74</strong></td><td class="num">12.9</td><td class="num"><strong>7.65</strong></td><td class="num">36.6</td><td class="num"><strong>7.47</strong></td><td class="num">15.3</td><td class="num">0.26</td></tr>
+<tr><td>1:16</td><td class="num"><strong>21.4</strong></td><td class="num">56.9</td><td class="num"><strong>23.9</strong></td><td class="num">144.0</td><td class="num"><strong>28.5</strong></td><td class="num">62.6</td><td class="num">1.65</td></tr>
+<tr><td>16:1</td><td class="num"><strong>7.05</strong></td><td class="num">15.0</td><td class="num"><strong>8.57</strong></td><td class="num">37.2</td><td class="num"><strong>9.78</strong></td><td class="num">29.5</td><td class="num">0.36</td></tr>
+<tr><td>8:8</td><td class="num">10.2</td><td class="num"><strong>9.39</strong></td><td class="num"><strong>10.2</strong></td><td class="num">19.9</td><td class="num">10.0</td><td class="num"><strong>8.02</strong></td><td class="num">0.10</td></tr>
+<tr><td>1:20</td><td class="num"><strong>23.3</strong></td><td class="num">55.5</td><td class="num"><strong>25.4</strong></td><td class="num">149.9</td><td class="num"><strong>27.4</strong></td><td class="num">63.3</td><td class="num">2.03</td></tr>
+<tr><td>20:1</td><td class="num"><strong>7.18</strong></td><td class="num">16.6</td><td class="num"><strong>8.46</strong></td><td class="num">38.0</td><td class="num"><strong>9.77</strong></td><td class="num">28.6</td><td class="num">0.81</td></tr>
+<tr><td>10:10</td><td class="num">10.1</td><td class="num"><strong>8.90</strong></td><td class="num"><strong>10.1</strong></td><td class="num">17.6</td><td class="num">10.1</td><td class="num"><strong>9.83</strong></td><td class="num">0.37</td></tr>
+</table></div>
+<p class="cs"><strong>C#</strong></p>
+<div class="table-wrap"><table>
+<tr><th>N:M</th><th class="num"><code>new</code> Plain</th><th class="num"><code>DefaultObjectPool</code> Plain</th><th class="num"><code>new</code> WithList</th><th class="num"><code>DefaultObjectPool</code> WithList</th><th class="num"><code>new byte[]</code> 1KB</th><th class="num"><code>ArrayPool</code> 1KB</th><th class="num"><code>new byte[]</code> 4KB</th><th class="num"><code>ArrayPool</code> 4KB</th><th class="num">틀(Noop)</th></tr>
+<tr><td>1:1</td><td class="num"><strong>5.47</strong></td><td class="num">32.4</td><td class="num"><strong>14.4</strong></td><td class="num">35.4</td><td class="num"><strong>19.6</strong></td><td class="num">80.0</td><td class="num"><strong>55.3</strong></td><td class="num">68.9</td><td class="num">3.79</td></tr>
+<tr><td>1:8</td><td class="num"><strong>5.55</strong></td><td class="num">40.7</td><td class="num"><strong>14.8</strong></td><td class="num">43.6</td><td class="num"><strong>20.5</strong></td><td class="num">118.8</td><td class="num"><strong>60.2</strong></td><td class="num">107.8</td><td class="num">3.26</td></tr>
+<tr><td>8:1</td><td class="num"><strong>0.94</strong></td><td class="num">46.4</td><td class="num"><strong>2.47</strong></td><td class="num">49.6</td><td class="num"><strong>25.7</strong></td><td class="num">147.3</td><td class="num">170.5</td><td class="num"><strong>144.1</strong></td><td class="num">0.61</td></tr>
+<tr><td>4:4</td><td class="num"><strong>1.62</strong></td><td class="num">64.0</td><td class="num"><strong>4.54</strong></td><td class="num">64.8</td><td class="num"><strong>15.8</strong></td><td class="num">49.3</td><td class="num">118.7</td><td class="num"><strong>45.6</strong></td><td class="num">0.92</td></tr>
+<tr><td>1:16</td><td class="num"><strong>5.72</strong></td><td class="num">46.4</td><td class="num"><strong>15.6</strong></td><td class="num">47.1</td><td class="num"><strong>20.8</strong></td><td class="num">138.2</td><td class="num"><strong>62.9</strong></td><td class="num">106.8</td><td class="num">3.42</td></tr>
+<tr><td>16:1</td><td class="num"><strong>0.78</strong></td><td class="num">50.6</td><td class="num"><strong>2.45</strong></td><td class="num">53.4</td><td class="num"><strong>36.3</strong></td><td class="num">139.2</td><td class="num">265.5</td><td class="num"><strong>147.6</strong></td><td class="num">0.65</td></tr>
+<tr><td>8:8</td><td class="num"><strong>0.98</strong></td><td class="num">75.9</td><td class="num"><strong>2.70</strong></td><td class="num">73.8</td><td class="num"><strong>25.1</strong></td><td class="num">37.8</td><td class="num">180.8</td><td class="num"><strong>37.1</strong></td><td class="num">0.50</td></tr>
+<tr><td>1:20</td><td class="num"><strong>5.71</strong></td><td class="num">53.8</td><td class="num"><strong>15.9</strong></td><td class="num">50.3</td><td class="num"><strong>21.5</strong></td><td class="num">152.0</td><td class="num"><strong>64.7</strong></td><td class="num">134.9</td><td class="num">3.97</td></tr>
+<tr><td>20:1</td><td class="num"><strong>1.01</strong></td><td class="num">51.6</td><td class="num"><strong>2.79</strong></td><td class="num">54.1</td><td class="num"><strong>35.9</strong></td><td class="num">152.5</td><td class="num">271.6</td><td class="num"><strong>149.3</strong></td><td class="num">0.75</td></tr>
+<tr><td>10:10</td><td class="num"><strong>0.97</strong></td><td class="num">81.5</td><td class="num"><strong>2.62</strong></td><td class="num">77.3</td><td class="num"><strong>27.2</strong></td><td class="num">43.9</td><td class="num">197.0</td><td class="num"><strong>42.7</strong></td><td class="num">0.60</td></tr>
+</table></div>
+<div class="table-wrap"><table>
+<tr><th>8:8, 값만 있는 객체(Plain)</th><th class="num">ns/회</th><th style="width:50%">짧을수록 빠름</th></tr>
+<tr><td class="cpp">C++ <code>ObjectPool</code></td><td class="num">10.2</td><td><span class="bar" style="width:13%"></span></td></tr>
+<tr><td class="cpp">C++ <code>new</code>/<code>delete</code></td><td class="num">9.39</td><td><span class="bar muted" style="width:12%"></span></td></tr>
+<tr><td class="cs">C# <code>new</code>(GC)</td><td class="num">0.98</td><td><span class="bar cs" style="width:1%"></span></td></tr>
+<tr><td class="cs">C# <code>DefaultObjectPool</code></td><td class="num">75.9</td><td><span class="bar warn" style="width:100%"></span></td></tr>
+</table></div>
+<div class="table-wrap"><table>
+<tr><th>8:8, 1KB 버퍼</th><th class="num">ns/회</th><th style="width:50%">짧을수록 빠름</th></tr>
+<tr><td class="cpp">C++ <code>BufferPool</code></td><td class="num">10.0</td><td><span class="bar" style="width:27%"></span></td></tr>
+<tr><td class="cpp">C++ <code>new</code>/<code>delete</code></td><td class="num">8.02</td><td><span class="bar muted" style="width:21%"></span></td></tr>
+<tr><td class="cs">C# <code>new byte[]</code></td><td class="num">25.1</td><td><span class="bar cs" style="width:66%"></span></td></tr>
+<tr><td class="cs">C# <code>ArrayPool</code></td><td class="num">37.8</td><td><span class="bar warn" style="width:100%"></span></td></tr>
+</table></div>
+<ul>
+<li><strong>C++ 풀은 반납이 몰리는 모양에서 크게 이긴다.</strong> 1:1·1:N·N:1 에서 <code>ObjectPool</code> WithList 는 <code>new</code>/<code>delete</code>보다 13.0배(1:1)·6.0배(1:16), <code>BufferPool</code> 1KB 는 3.6배(1:1) 빠르다.</li>
+<li><strong>C++ 풀은 고르게 많은 스레드(8:8, 10:10)에서 약 10ns 에 멈추고 <code>new</code>/<code>delete</code>에 진다.</strong> Plain 8:8 풀 10.2 / <code>new</code>/<code>delete</code> 9.39ns, 1KB 버퍼 8:8 10.0 / 8.02ns. 크기·객체 모양과 상관없이 거의 같은 값이라 공유 자원 하나가 상한을 정하는 것으로 보인다(추측: 전역 묶음 mutex, 사례 3. 확인 안 함). WithList 는 8:8 에서도 풀이 2.0배 빠르다(내부 <code>vector</code> 할당을 아낀다).</li>
+<li><strong>C# 은 <code>new</code>가 대부분 이긴다.</strong> <code>DefaultObjectPool</code> Plain 은 <code>new</code>보다 5.9배(1:1)~84.0배(10:10) 느리다. <code>ArrayPool</code>은 1KB 까지 모든 조합에서 <code>new byte[]</code>보다 느리고, 4KB 는 고르게 많은 스레드(4:4·8:8·10:10)와 N:1 에서 이기지만 1:1·1:N 에서는 진다(1:8 107.8 / 60.2ns). "C# 은 만들기 비싼 객체만 풀에" 결론(사례 4)과 맞는다.</li>
+<li><strong>언어 사이:</strong> 8:8 Plain 은 C# <code>new</code>(0.98ns)가 C++ <code>ObjectPool</code>(10.2ns)보다 약 10.4배 빠르다. 1:1 에서는 C++ 풀 WithList(9.27ns)가 C# <code>new</code> WithList(14.4ns)보다 빠르다.</li>
+<li class="muted">측정 틀 한계: 틀(Noop)만 재도 1:1 C++ 2.73 / C# 3.79ns, 8:8 C++ 0.10 / C# 0.50ns 가 든다. C# <code>new</code> 8:8(0.98ns)은 그 절반이 틀 비용이다. 같은 PC 논리 16개(물리 8)라 초과 조합(1:20 등)은 스레드가 코어보다 많다.</li>
+<li><strong>판단 남음:</strong> C++ 풀이 8:8 에서 지는 것을 고칠지(원인 확인부터), 그대로 둘지는 사용자와 정한다. 아직 코드는 바꾸지 않았다.</li>
+</ul>
 </div>
 
 <div class="card plan">
