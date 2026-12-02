@@ -71,7 +71,16 @@ public sealed class Scheduler : IAsyncDisposable
         if (entry.Timer is { } timer && stopped is not null)
         {
             // 다음 회차를 막는다(이미 Lane 에 넣은 회차는 아래 표시로). 기다리지는 않는다: 도는 콜백이 없으면 바로 끝난다
-            var stopping = timer.DisposeAsync();
+            ValueTask stopping;
+            try
+            {
+                stopping = timer.DisposeAsync();
+            }
+            catch
+            {
+                stopped.SetResult(); // 적어 둔 기다림을 풀고 예외는 그대로 알린다(DisposeAsync 가 영원히 기다리지 않게, R2)
+                throw;
+            }
             if (stopping.IsCompletedSuccessfully)
             {
                 stopped.SetResult();

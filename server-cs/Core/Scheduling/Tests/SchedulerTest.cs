@@ -308,6 +308,33 @@ public sealed class SchedulerTest
         Assert.Equal(0, ran);
     }
 
+    // 리뷰 G40 다시 리뷰 R2: 타이머 해제가 예외를 던져도(넣어 준 TimeProvider 의 잘못) Cancel 은 그 예외를 그대로 알리고,
+    // DisposeAsync 는 그 타이머를 영원히 기다리지 않는다.
+    [Fact]
+    public async Task TimerDisposeThatThrowsDoesNotHangDispose()
+    {
+        await using var lane = new Lane();
+        var scheduler = new Scheduler(new ThrowingDisposeTimeProvider());
+        var id = scheduler.After(TimeSpan.FromSeconds(1), lane, () => { });
+        Assert.Throws<InvalidOperationException>(() => scheduler.Cancel(id));
+        await scheduler.DisposeAsync().AsTask().WaitAsync(s_patience, TestContext.Current.CancellationToken);
+    }
+
+    private sealed class ThrowingDisposeTimeProvider : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            new ThrowingDisposeTimer();
+
+        private sealed class ThrowingDisposeTimer : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+            public void Dispose() => throw new InvalidOperationException("timer dispose failed");
+
+            public ValueTask DisposeAsync() => throw new InvalidOperationException("timer dispose failed");
+        }
+    }
+
     // 콜백을 시간이 아니라 시험이 시작시키는 시계. DisposeAsync 는 도는 콜백이 끝난 뒤 끝난다(System 타이머와 같다)
     private sealed class InFlightTimeProvider : TimeProvider
     {
