@@ -130,7 +130,19 @@ namespace Network
         slot.closeCause.store(0, std::memory_order_relaxed);
         if (!slot.recv)
         {
-            slot.recv = std::make_unique<RecvBuffer>(_maxPacketSize);
+            try
+            {
+                slot.recv = std::make_unique<RecvBuffer>(_maxPacketSize);
+            }
+            catch (...)
+            {
+                // 할당 실패(bad_alloc): 시작 핀을 놓아 자리를 돌려준 뒤 다시 던진다. 놓지 않으면 자리가 영영 사용
+                // 중으로 남고 풀 소멸자가 그 자리를 기다리며 멈춘다(리뷰 G17, WorkerPool·IocpCore 와 같은 모양)
+                (void)_table.Close(*acquired);
+                (void)_table.Unpin(acquired->index);
+                UnpinSlot(slot);
+                throw;
+            }
         }
         if (!PostRecv(slot))
         {
@@ -176,6 +188,7 @@ namespace Network
         auto& slot = _slots[handle.index];
         auto overflow = false;
         auto post = false;
+        try
         {
             const std::scoped_lock lock{slot.sendMutex};
             if (slot.sendingBytes + slot.sendQueue.size() + packet.size() > _maxSendQueueBytes) // 보내는 중인 것까지
@@ -184,7 +197,7 @@ namespace Network
             }
             else
             {
-                slot.sendQueue.insert(slot.sendQueue.end(), packet.begin(), packet.end());
+                slot.sendQueue.insert(slot.sendQueue.end(), packet.begin(), packet.end()); // 실패하면 줄은 그대로
                 if (!slot.sendPosted)
                 {
                     slot.sendPosted = true;
@@ -193,6 +206,13 @@ namespace Network
                     post = true;
                 }
             }
+        }
+        catch (...)
+        {
+            // 줄을 늘리다 할당 실패(bad_alloc): 부르는 동안 쥔 핀을 놓고 다시 던진다. 놓지 않으면 끊어도 자리가 비지
+            // 않는다 (리뷰 G17)
+            UnpinSlot(slot);
+            throw;
         }
         if (overflow)
         {

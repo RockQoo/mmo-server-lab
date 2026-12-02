@@ -256,6 +256,8 @@ set_target_properties(Network PROPERTIES FOLDER Core/Network)
 
 add_executable(NetworkTests
     Core/Network/Tests/ConnectorTest.cpp
+    Core/Network/Tests/TestAllocation.cpp
+    Core/Network/Tests/TestAllocation.h
     Core/Network/Tests/IocpCoreTest.cpp
     Core/Network/Tests/ListenerTest.cpp
     Core/Network/Tests/PacketDispatcherTest.cpp

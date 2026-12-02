@@ -9,6 +9,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "Network/IoEngine.h"
 #include "Network/Listener.h"
 #include "Network/SessionPool.h"
+#include "Network/Tests/TestAllocation.h"
 #include "Network/Tests/TestClient.h"
 
 using Network::DisconnectReason;
@@ -519,6 +521,76 @@ TEST(SessionPool, SendLimitCountsBytesInFlight)
     EXPECT_LT(more, 10'000u);
     EXPECT_LE((tail + more) * packet.size(), Limit + Slack) << "unread " << tail << " packets, then " << more;
     EXPECT_FALSE(server.pool.IsConnected(handle));
+}
+
+// Add 가 핀을 쥔 뒤 할당(수신 버퍼)이 실패해 던져도 자리를 돌려준다(리뷰 G17). 돌려주지 않으면 자리가 영원히 쓰는
+// 중으로 남고, 엔진이 살아 있는 동안 풀 소멸자가 빈 자리를 기다리며 멈춘다. 할당 실패는 테스트 실행 파일의 operator new
+// 교체로 만든다(TestAllocation.h). Add 를 이 스레드에서 부르려고 Listener 없이 직접 받는다.
+TEST(SessionPool, AddThatThrowsOnAllocReleasesPin)
+{
+    TestEvents events;
+    IoEngine engine("TestIocp", 2);
+    auto pool = std::make_unique<SessionPool>(engine, events, 1);
+    events.pool = pool.get();
+
+    auto listening = Socket{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    inet_pton(AF_INET, "127.0.0.1", &local.sin_addr);
+    ASSERT_EQ(bind(static_cast<SOCKET>(listening.Native()), reinterpret_cast<const sockaddr*>(&local), sizeof(local)),
+              0);
+    ASSERT_EQ(listen(static_cast<SOCKET>(listening.Native()), 1), 0);
+    auto length = static_cast<int32_t>(sizeof(local));
+    ASSERT_EQ(getsockname(static_cast<SOCKET>(listening.Native()), reinterpret_cast<sockaddr*>(&local), &length), 0);
+    const auto client = Connect(ntohs(local.sin_port));
+    auto accepted = Socket{accept(static_cast<SOCKET>(listening.Native()), nullptr, nullptr)};
+    ASSERT_TRUE(accepted.IsValid());
+
+    // 스위치는 EXPECT_THROW 안에서 켠다(매크로가 먼저 만드는 std::string 이 Debug 에서 할당해 스위치를 먹는다)
+    EXPECT_THROW(
+        {
+            TestAlloc::FailNextAllocation();
+            [[maybe_unused]] const auto added = pool->Add(std::move(accepted)); // 던지므로 돌아오지 않는다
+        },
+        std::bad_alloc);
+    EXPECT_FALSE(TestAlloc::ClearFailNextAllocation()); // Add 안에서 할당이 실제로 실패했다
+    EXPECT_EQ(pool->UsedCount(), 0u);
+
+    auto destroyed = std::async(std::launch::async, [&pool] { pool.reset(); });
+    if (destroyed.wait_for(std::chrono::seconds{5}) != std::future_status::ready)
+    {
+        ADD_FAILURE() << "pool destructor waits for a leaked slot";
+        engine.Stop(); // 소멸자가 엔진이 멈춘 것을 보고 끝난다(테스트가 멈추지 않게)
+        destroyed.wait();
+    }
+}
+
+// Send 가 핀을 쥔 뒤 보낼 줄 확장(할당)이 실패해 던져도 핀을 놓는다(리뷰 G17). 놓지 않으면 끊은 뒤에도 자리가 다시
+// 쓰이지 않는다.
+TEST(SessionPool, SendThatThrowsOnAllocReleasesPin)
+{
+    Server server{1};
+    const auto client = Connect(server.listener->Port());
+    ASSERT_TRUE(WaitUntil([&] { return server.HandleCount() == 1; }));
+    const auto handle = *server.HandleAt(0);
+    const auto packet = Packet(0x0101, std::vector<std::byte>(100));
+
+    EXPECT_THROW(
+        {
+            TestAlloc::FailNextAllocation(); // EXPECT_THROW 안에서 켠다(위 테스트와 같은 이유)
+            static_cast<void>(server.pool.Send(handle, packet));
+        },
+        std::bad_alloc);
+    EXPECT_FALSE(TestAlloc::ClearFailNextAllocation()); // Send 안에서 할당이 실제로 실패했다
+
+    EXPECT_TRUE(server.pool.Disconnect(handle));
+    ASSERT_TRUE(WaitUntil([&] { return server.events.disconnectCount.load() == 1; }));
+    const auto freed = WaitUntil([&] { return server.pool.UsedCount() == 0; });
+    EXPECT_TRUE(freed) << "slot still used after disconnect";
+    if (!freed)
+    {
+        server.engine.Stop(); // 풀 소멸자가 새어 나간 핀을 기다리며 멈추지 않게
+    }
 }
 
 // 엔진을 먼저 멈춰도(정해진 순서를 어김) 연결이 남은 풀의 소멸자는 멈추지 않는다. 남은 I/O 를 처리할 스레드가 없어
