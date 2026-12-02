@@ -172,7 +172,7 @@ td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-n
 
 <h3>읽는 법</h3>
 <ul>
-<li><strong>C++ 풀은 C# 풀보다 빠르다</strong>(Plain 1스레드 약 8배, 8스레드 약 200배). C# <code>DefaultObjectPool</code>은 스레드 캐시가 없고 모든 스레드가 같은 배열을 Interlocked로 다퉈서(true sharing) 스레드가 늘수록 <strong>더 느려진다</strong>.</li>
+<li><strong>C++ 풀은 C# 풀보다 빠르다</strong>(Plain 1스레드 약 8배, 8스레드 약 200배). C# <code>DefaultObjectPool</code>은 스레드 캐시가 없고 모든 스레드가 같은 배열을 Interlocked로 다퉈서(true sharing) 스레드가 늘수록 <strong>더 느려진다</strong>. <span class="muted">(바로잡음(2026-12-03, 리뷰 G43): 처음에는 "배열 하나"라고 적었다. 쓰는 버전(Microsoft.Extensions.ObjectPool 11.0.0) dll을 열어 보니 배열이 없고 공유 칸 하나 + <code>ConcurrentQueue</code> + 개수 카운터였다. 스레드별 캐시 없이 모든 스레드가 같은 자리를 다툰다는 결론은 같다. 빌릴 때 공유 칸 하나(<code>_fastItem</code>)를 <code>Interlocked.CompareExchange</code>로 집고, 비었으면 <code>ConcurrentQueue</code> 하나에서 꺼내며 개수(<code>_numItems</code>)를 <code>Interlocked</code>로 내린다. 반납은 그 반대다.)</span></li>
 <li><strong>C++ 풀은 C# <code>new</code>보다도 빠르다</strong>(Plain 1스레드 1.8배, WithList 8스레드 약 4배). GC 할당은 포인터를 미는 것뿐이라 매우 싸서, C#은 작은 객체를 풀에 넣으면 오히려 손해다. C#은 <strong>만들기 비싼 객체만 풀</strong>에 넣고 작은 객체는 <code>new</code>하는 것이 맞다(docs/naming.md). C# <code>new</code> Plain 1스레드는 측정마다 1.4~2.1ns로 흔들렸다.</li>
 <li>C++은 반대다. <code>new</code>/<code>delete</code>가 비싸서(내부 <code>vector</code>까지 할당하면 약 65배 차이) 풀이 크게 이긴다.</li>
 </ul>

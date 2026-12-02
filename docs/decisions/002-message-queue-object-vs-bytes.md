@@ -30,6 +30,7 @@ A가 빠르고, 메시지가 클수록 차이가 커진다. A는 크기와 상�
   - C++: `New`(make_unique 복사), `Pool`(ObjectPool에서 빌려 복사 대입, Lane 스레드에서 반납), `Bytes`(ByteWriter → BufferPool 버퍼에 복사 → ByteReader로 새 객체).
   - C#: `New`(새 객체, string은 불변이라 참조만 복사), `Bytes`(ByteWriter → ArrayBufferWriter → ArrayPool 배열에 복사 → ByteReader로 새 객체). `DefaultObjectPool`은 `new`보다 느려서 뺐다(`docs/journal/objectpool.html`).
 - 값: 메시지 하나의 시간 = 전체 걸린 시간 / 메시지 수(모든 스레드를 합친 처리량의 역수). C++은 3회 중앙값, C#은 BenchmarkDotNet 평균(반복 5회).
+  - **바로잡음(2026-12-03, 리뷰 G23)**: C++ 통계 표기가 표마다 다르다. 결과 1은 "3회 중앙값", 아래 "후속: Lane 개선 1단계" 표는 "3회 평균"이다(후속 표는 남아 있던 원본 JSON으로 다시 계산해 평균과 맞는 것을 확인했다. 결과 1은 원본이 없어 확인하지 못했다). 반복 3회는 벤치 코드(`MESSAGE_QUEUE_BENCH`)에 없고 실행할 때 옵션으로 줬는데, 그 명령을 적어 두지 않았다. 다시 잴 때는 `Bench.exe --benchmark_filter=MessageQueue/ --benchmark_repetitions=3 --benchmark_report_aggregates_only=true`로 재고 평균·중앙값 중 무엇을 썼는지 표마다 적는다. 후속 표 원본에서 평균과 중앙값의 차이는 최대 약 5%로, 단계 사이 차이(약 10~20%)보다 작아 그 결론은 바뀌지 않는다.
 
 ## 결과
 
@@ -76,6 +77,7 @@ A가 빠르고, 메시지가 클수록 차이가 커진다. A는 크기와 상�
 ## 결론
 
 1. **같은 프로세스 안은 객체로 넘긴다(가설대로).** 두 언어 모두 큰 메시지에서 바이트가 3~13배 느리다. 작은 메시지에서는 큐 비용에 묻혀 차이가 작다. 직렬화는 프로세스 밖으로 나갈 때(패킷, 서버 사이, 존 이동)만 쓴다. C++은 객체를 ObjectPool로 만든다(`new`보다 1.1~2.5배 빠르다. 스레드를 건너가는 `new`/`delete`는 할당기 경합이 크다).
+   - **바로잡음(2026-12-03, 리뷰 G51)**: 두 배수 모두 위 표와 맞지 않는다. 표에서 다시 계산하면 C++ `new`/Pool은 **0.99~2.61배**다. 1:1·4:1에서 1.4~2.6배, 2:2에서 1.3배 빠르지만, 4:2부터는 1.0~1.2배로 거의 같고 8:4 Inventory는 Pool이 조금 느리다(76 / 77ns). 바이트/객체도 C++ Inventory는 3.3~12.5배인데, C#은 **2.2~13.2배**다(4:1 2.2배, 4:2·8:4 2.8배). 객체로 넘긴다는 결론은 그대로지만, Pool을 고른 이유는 N:M 처리량이 아니라 1:1·적은 스레드에서의 이득과 할당기 경합을 피하는 것이다. 이 표는 직렬화 최적화(performance.html 사례 10) 전 값이라, 바이트 쪽 배수는 다시 잰 뒤 고친다(리뷰 G14).
 2. **C++ `Lane` 큐가 N:M에서 병목이다.** Lane이 늘수록 느려진다(큐만 1:1 34ns → 4:4 69ns). 생산자가 4:4에서 한 번도 기다리지 않았는데 모든 스레드가 user CPU를 가득 썼다(메시지당 user 약 490ns, kernel 38ns): 깨우기(kernel)보다 잠금 경합과 캐시 줄 왕복 쪽이다. C# `Channel`은 생산자 4개에서 소비자가 늘수록 빨라져(4:1 104 → 4:2 71 → 4:4 47ns, C++은 47 → 87 → 69ns) N:M에서 C++을 앞선다.
    - **바로잡음(2026-11-27)**: 처음에는 "C# `Channel`은 lock-free라서"라고 적었다. .NET 소스(`SingleConsumerUnboundedChannel.cs`)를 확인하니 `SingleReader = true` 채널도 **쓰기(`TryWrite`)마다 `lock`을 잡고** 잠금 안에서 `SingleProducerSingleConsumerQueue<T>`에 넣는다. 잠금이 없는 것은 읽기 빠른 길뿐이다. 두 언어 모두 넣을 때마다 잠금을 잡으므로 차이는 잠금 안에서 하는 일에 있다.
    - 가설(Lane 개선 단위 첫 단계에서 하나씩 확인): ① `Post`가 잠금 안에서 `_thread.get_stop_token()`을 불러 stop 상태 공유 참조 카운트를 원자적으로 올리고 내린다 ② 일 하나가 `std::move_only_function` 64B(C#은 `Envelope` 24B) ③ Lane이 swap할 때 생산자와 같은 mutex를 잡는다(C#은 읽기에 잠금 없음) ④ `std::mutex` + `condition_variable_any` vs `Monitor`.

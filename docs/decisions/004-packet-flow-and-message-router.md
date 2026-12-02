@@ -17,6 +17,7 @@ ZoneServer 안에서 패킷은 어떤 길로 Processor(실행 단위, 2026-11-18
 ```
 
 1. **역직렬화와 검사는 IOCP 스레드에서 한다.** 패킷 자르기(`PacketFramer`), 크기·형식 검사, 역직렬화를 IOCP 스레드 N개가 나눠 하고 Lane에는 완성된 객체만 넘긴다(결정 002). Lane은 게임 로직만 하고, 잘못된 패킷은 Lane까지 가지 않는다.
+   - **바로잡음(2026-12-03, 리뷰 G47)**: Network 단위를 만들면서 바뀌었다(2026-11-29, `docs/journal/network-group.html` B안). 지금은 IOCP 스레드가 완료를 꺼내 세션의 **Network Lane**에 넘기기만 하고, 자르기(`PacketFramer`)·크기 검사·`PacketDispatcher`는 그 Network Lane에서 돈다(C++ `Session.h`). C#은 세션의 수신 루프(스레드 풀)에서 자르고 `PacketDispatcher`를 부른다. 역직렬화는 하지 않고 본문 바이트를 복사해 처리할 그룹의 Lane에 넘기며, 처리 함수가 바이트를 받는다(`PacketDispatcher.h`, `PacketDispatcher.cs`). 3번의 "IOCP 스레드의 `PacketDispatcher`"와 위 그림의 "IOCP 스레드 → (자르기·검사·역직렬화)"도 같은 뜻으로 읽는다. 잘못된 크기의 패킷이 게임 로직 Lane까지 가지 않는다는 점은 그대로다.
 2. **수신 하나에 든 패킷을 Lane별로 모아 한 번에 넣는다.** Gateway → Zone 연결은 소켓 몇 개에 많은 플레이어의 패킷이 섞여 오므로 효과가 크다(Lane 잠금 횟수가 줄어든다, 결정 002의 병목). **다음 수신을 걸기 전에 반드시 내보낸다.** 그래야 결정 003의 순서 보장이 지켜진다.
 3. **목적지 판단은 두 곳이다.**
    - 입구: IOCP 스레드의 `PacketDispatcher`가 "패킷 번호 → (Processor 종류, 키를 어디서 꺼내나)" 표로 고른다. 표는 CodeGen이 proto에서 만든다(예: `MoveReq` → Zone, 키 = 세션의 zoneId). 세션의 경로(playerId, zoneId)는 로그인·존 이동 때 정해지고, IOCP 스레드는 읽기만 한다. 존 이동 중 도착한 패킷은 모아 둔다(결정 001 2단계).
