@@ -211,3 +211,17 @@ TEST(WorkerPool, CanWaitFromHereIsFalseInSamePool)
         EXPECT_TRUE(askFrom(dedicated));
     }
 }
+
+// 리뷰 G53: 풀을 먼저 멈춘 뒤 그 풀 Lane 에 넣으면(멈추는 순서를 어김) 그 자리에서 ASSERT 로 끝난다. 전에는 Post 가
+// true 를 돌려주고 꺼낼 일꾼이 없어 그 Lane 의 Stop 이 영원히 기다렸다.
+TEST(WorkerPoolDeathTest, PostToLaneOfStoppedPoolCrashes)
+{
+    EXPECT_DEATH(
+        {
+            WorkerPool pool("Test", 1);
+            Lane lane("Pooled", pool);
+            pool.Stop();
+            static_cast<void>(lane.Post([] {}));
+        },
+        "stopped WorkerPool");
+}

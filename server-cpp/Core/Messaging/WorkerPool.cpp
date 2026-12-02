@@ -82,6 +82,9 @@ namespace Messaging
         auto wake = false;
         {
             const std::scoped_lock lock{_mutex};
+            // 멈춘(멈추는) 풀에 Lane 이 서면 꺼낼 일꾼이 없어 그 Lane 의 Stop 이 영원히 기다린다. 이 풀을 쓰는 Lane 을
+            // 먼저 모두 멈춘다는 순서(WorkerPool.h)를 어긴 것이라 그 자리에서 드러낸다(리뷰 G53)
+            ASSERT(!_stopping, "Lane scheduled on a stopped WorkerPool (stop its Lanes first)");
             _ready.push_back(&lane);
             _readyCount.fetch_add(1, std::memory_order_release);
             // 돌던 일꾼은 잠들기 전에 잠금 안에서 _spinning 을 줄이고 줄을 다시 본다. 그래서 여기서(같은 잠금 안)
