@@ -9,7 +9,7 @@ public readonly record struct TimerId(ulong Value);
 // "몇 초 뒤", "몇 초마다" 일을 담당 Lane 에 넣어 준다. C++ Scheduling::Scheduler 와 같은 역할이다.
 // 일은 타이머 콜백이 아니라 등록할 때 넘긴 Lane 에서 돈다(그 Lane 의 데이터를 락 없이 만진다).
 //
-//     using var scheduler = new Scheduler();
+//     await using var scheduler = new Scheduler();
 //     scheduler.Every(TimeSpan.FromSeconds(10), zoneLane, SaveAll);
 //     var id = scheduler.After(TimeSpan.FromSeconds(3), zoneLane, () => { ... });
 //     scheduler.Cancel(id);
@@ -22,13 +22,14 @@ public readonly record struct TimerId(ulong Value);
 //
 // 같은 점: 모든 메서드는 어느 스레드에서 불러도 된다. Cancel 이 true 면 그 뒤로 일이 새로 시작하지 않는다(시각이 돼
 // Lane 에 이미 넣었지만 아직 안 돈 회차도 막는다). 다른 스레드에서 Cancel 할 때 Lane 에서 돌고 있는 한 번은 끝까지 돈다.
-public sealed class Scheduler : IDisposable
+public sealed class Scheduler : IAsyncDisposable
 {
     private readonly TimeProvider _time;
     private readonly Lock _lock = new();
     private readonly Dictionary<ulong, Entry> _entries = []; // _lock 이 지킨다. 끝난 한 번짜리는 Lane 에서 지운다
     private ulong _lastId;                                     // _lock 이 지킨다
     private bool _disposed;                                    // _lock 이 지킨다
+    private Task? _disposing;                                  // _lock 이 지킨다. 처음 DisposeAsync 가 만든다
 
     // timeProvider 를 주지 않으면 TimeProvider.System(실제 시계)
     public Scheduler(TimeProvider? timeProvider = null)
@@ -36,10 +37,10 @@ public sealed class Scheduler : IDisposable
         _time = timeProvider ?? TimeProvider.System;
     }
 
-    // delay 뒤 한 번 lane 에서 job 을 실행한다. Dispose 뒤면 등록하지 않고 default(0).
+    // delay 뒤 한 번 lane 에서 job 을 실행한다. DisposeAsync 뒤면 등록하지 않고 default(0).
     public TimerId After(TimeSpan delay, Lane lane, Action job) => Add(delay, Timeout.InfiniteTimeSpan, lane, job);
 
-    // period 뒤부터 period 마다 lane 에서 job 을 실행한다. period 는 0 보다 커야 한다. Dispose 뒤면 default(0).
+    // period 뒤부터 period 마다 lane 에서 job 을 실행한다. period 는 0 보다 커야 한다. DisposeAsync 뒤면 default(0).
     public TimerId Every(TimeSpan period, Lane lane, Action job)
     {
         Trace.Assert(period > TimeSpan.Zero, "Scheduler.Every: period must be positive");
@@ -61,23 +62,45 @@ public sealed class Scheduler : IDisposable
         return entry.TryClaim(); // 먼저 표시한 쪽이 이긴다(한 번짜리가 막 돌기 시작했으면 false)
     }
 
-    // 남은 타이머를 모두 멈춘다. 두 번 불러도 된다. 이미 Lane 에 넣은 회차는 Lane 이 처리한다(C++ Stop 자리).
-    public void Dispose()
+    // 남은 타이머를 모두 멈추고, 이미 시작한 타이머 콜백이 끝날 때까지 기다린다(ITimer.DisposeAsync). 돌아온 뒤에는 Lane 에
+    // 새 회차가 들어가지 않는다. 그 전에 이미 넣은 회차는 Lane 이 처리한다(C++ Stop 이 타이머 스레드를 join 하는 것과 같은 뜻,
+    // 리뷰 G40). 여러 번·여러 스레드에서 불러도 되고, 모두 처음 호출이 끝날 때까지 기다린다.
+    public async ValueTask DisposeAsync()
     {
-        Entry[] remaining;
+        Entry[] remaining = [];
+        TaskCompletionSource? done = null;
+        Task? running;
         lock (_lock)
         {
-            if (_disposed)
+            running = _disposing;
+            if (running is null)
             {
-                return;
+                _disposed = true;
+                remaining = [.. _entries.Values];
+                _entries.Clear();
+                done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _disposing = done.Task;
             }
-            _disposed = true;
-            remaining = [.. _entries.Values];
-            _entries.Clear();
         }
-        foreach (var entry in remaining)
+        if (running is not null)
         {
-            entry.Timer?.Dispose();
+            await running.ConfigureAwait(false);
+            return;
+        }
+        // 타이머 정리는 잠금 밖에서: 타이머 쪽이 콜백(Fire → Finish)을 부르며 우리 잠금을 기다릴 수 있다
+        try
+        {
+            foreach (var entry in remaining)
+            {
+                if (entry.Timer is { } timer)
+                {
+                    await timer.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+        }
+        finally
+        {
+            done!.SetResult();
         }
     }
 

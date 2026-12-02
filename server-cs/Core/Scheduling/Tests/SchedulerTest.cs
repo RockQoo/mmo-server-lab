@@ -23,7 +23,7 @@ public sealed class SchedulerTest
     {
         var time = new FakeTimeProvider();
         await using var lane = new Lane();
-        using var scheduler = new Scheduler(time);
+        await using var scheduler = new Scheduler(time);
         var count = 0;
         var inLane = false;
 
@@ -50,7 +50,7 @@ public sealed class SchedulerTest
     {
         var time = new FakeTimeProvider();
         await using var lane = new Lane();
-        using var scheduler = new Scheduler(time);
+        await using var scheduler = new Scheduler(time);
         var count = 0;
 
         var id = scheduler.Every(TimeSpan.FromSeconds(5), lane, () => count++);
@@ -73,7 +73,7 @@ public sealed class SchedulerTest
     {
         var time = new FakeTimeProvider();
         await using var lane = new Lane();
-        using var scheduler = new Scheduler(time);
+        await using var scheduler = new Scheduler(time);
         var ran = false;
 
         var id = scheduler.After(TimeSpan.FromSeconds(1), lane, () => ran = true);
@@ -91,7 +91,7 @@ public sealed class SchedulerTest
     {
         var time = new FakeTimeProvider();
         await using var lane = new Lane();
-        using var scheduler = new Scheduler(time);
+        await using var scheduler = new Scheduler(time);
         using var gate = new ManualResetEventSlim();
         Assert.True(lane.TryPost(() => gate.Wait(s_patience))); // Lane 을 막아 둔다
         var ran = false;
@@ -110,7 +110,7 @@ public sealed class SchedulerTest
     {
         var time = new FakeTimeProvider();
         await using var lane = new Lane();
-        using var scheduler = new Scheduler(time);
+        await using var scheduler = new Scheduler(time);
         var ran = false;
 
         var id = scheduler.After(TimeSpan.FromSeconds(1), lane, () => ran = true);
@@ -127,7 +127,7 @@ public sealed class SchedulerTest
     {
         var time = new FakeTimeProvider();
         await using var lane = new Lane();
-        using var scheduler = new Scheduler(time);
+        await using var scheduler = new Scheduler(time);
         var count = 0;
         var canceled = false;
         TimerId id = default;
@@ -158,8 +158,8 @@ public sealed class SchedulerTest
         var ran = false;
 
         scheduler.After(TimeSpan.FromSeconds(1), lane, () => ran = true);
-        scheduler.Dispose();
-        scheduler.Dispose(); // 두 번 불러도 된다
+        await scheduler.DisposeAsync();
+        await scheduler.DisposeAsync(); // 두 번 불러도 된다
 
         Assert.Equal(default, scheduler.After(TimeSpan.FromSeconds(1), lane, () => ran = true));
         time.Advance(TimeSpan.FromSeconds(5));
@@ -180,7 +180,7 @@ public sealed class SchedulerTest
         {
             var time = new FakeTimeProvider();
             await using var lane = new Lane();
-            using var scheduler = new Scheduler(time); // 끝에 한 번 더 Dispose 하는 것도 된다
+            await using var scheduler = new Scheduler(time); // 끝에 한 번 더 Dispose 하는 것도 된다
             var ran = 0; // Lane 의 일만 쓴다
             for (var i = 0; i < 10; i++)
             {
@@ -188,10 +188,10 @@ public sealed class SchedulerTest
                 scheduler.Every(TimeSpan.FromSeconds(1), lane, () => ran++);
             }
             using var start = new Barrier(Disposers);
-            var disposers = Enumerable.Range(0, Disposers).Select(_ => Task.Run(() =>
+            var disposers = Enumerable.Range(0, Disposers).Select(_ => Task.Run(async () =>
             {
                 Assert.True(start.SignalAndWait(patience, ct));
-                scheduler.Dispose();
+                await scheduler.DisposeAsync();
             }, ct)).ToArray();
             await Task.WhenAll(disposers).WaitAsync(patience, ct);
 
@@ -207,7 +207,7 @@ public sealed class SchedulerTest
     public async Task RunsWithSystemClock()
     {
         await using var lane = new Lane();
-        using var scheduler = new Scheduler();
+        await using var scheduler = new Scheduler();
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         scheduler.After(TimeSpan.FromMilliseconds(10), lane, done.SetResult);
@@ -222,7 +222,7 @@ public sealed class SchedulerTest
         var time = new FakeTimeProvider();
         var lane = new Lane();
         await lane.DisposeAsync();
-        using var scheduler = new Scheduler(time);
+        await using var scheduler = new Scheduler(time);
         var ran = false;
 
         var id = scheduler.After(TimeSpan.FromSeconds(1), lane, () => ran = true);
@@ -237,7 +237,7 @@ public sealed class SchedulerTest
     public async Task FailedTimerCreationLeavesNoEntry()
     {
         await using var lane = new Lane();
-        using var scheduler = new Scheduler(); // 실제 시계: 약 49.7일(0xFFFFFFFE ms)보다 긴 시간은 거절한다
+        await using var scheduler = new Scheduler(); // 실제 시계: 약 49.7일(0xFFFFFFFE ms)보다 긴 시간은 거절한다
 
         var captured = AddTooLongTimer(scheduler, lane);
         GC.Collect();
@@ -255,5 +255,66 @@ public sealed class SchedulerTest
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             scheduler.After(TimeSpan.FromDays(100), lane, () => GC.KeepAlive(payload)));
         return new WeakReference(payload);
+    }
+
+    // 리뷰 G40: Dispose 전에 시작해 TryPost 직전에 있던 타이머 콜백이 있으면, DisposeAsync 는 그 콜백이 끝날 때까지 돌아오지
+    // 않는다(돌아온 뒤 Lane 에 새 회차가 들어가지 않는다. C++ Stop 이 타이머 스레드를 join 하는 것과 같은 뜻). 그 콜백이 넣은
+    // 회차는 Lane 이 처리한다. 시험용 타이머의 DisposeAsync 는 System 타이머처럼 도는 콜백이 끝난 뒤 끝난다.
+    // 수정 전(Dispose 가 ITimer.Dispose 만 부름)에는 콜백이 Dispose 뒤에 회차를 넣어 일이 돌았다.
+    [Fact]
+    public async Task DisposeWaitsForTimerCallbackInFlight()
+    {
+        var time = new InFlightTimeProvider();
+        await using var lane = new Lane();
+        var scheduler = new Scheduler(time);
+        var ran = 0; // Lane 의 일만 쓴다
+        scheduler.After(TimeSpan.FromSeconds(1), lane, () => ran++);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        time.Timers.Single().StartCallback(release.Task); // 콜백이 시작해 TryPost 직전에서 멈춰 있다
+
+        var disposing = scheduler.DisposeAsync().AsTask();
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Assert.False(disposing.IsCompleted, "DisposeAsync returned while a timer callback was still running");
+
+        release.SetResult();
+        await disposing.WaitAsync(s_patience, TestContext.Current.CancellationToken);
+        Assert.True(time.Timers.Single().CallbackFinished); // 돌아왔을 때 콜백은 이미 끝났다(더 넣을 것이 없다)
+        await DrainAsync(lane);
+        Assert.Equal(1, ran); // DisposeAsync 가 돌아오기 전에 넣은 회차는 Lane 이 처리한다
+    }
+
+    // 콜백을 시간이 아니라 시험이 시작시키는 시계. DisposeAsync 는 도는 콜백이 끝난 뒤 끝난다(System 타이머와 같다)
+    private sealed class InFlightTimeProvider : TimeProvider
+    {
+        public List<InFlightTimer> Timers { get; } = [];
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new InFlightTimer(callback, state);
+            Timers.Add(timer);
+            return timer;
+        }
+    }
+
+    private sealed class InFlightTimer(TimerCallback callback, object? state) : ITimer
+    {
+        private Task _running = Task.CompletedTask;
+
+        public bool CallbackFinished => _running.IsCompletedSuccessfully;
+
+        // 콜백을 다른 스레드에서 시작하고 release 가 끝날 때까지 콜백 안(Lane 에 넣기 전)에서 기다리게 한다
+        public void StartCallback(Task release) => _running = Task.Run(async () =>
+        {
+            await release.ConfigureAwait(false);
+            callback(state);
+        });
+
+        public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+        public void Dispose()
+        {
+        }
+
+        public ValueTask DisposeAsync() => new(_running);
     }
 }
