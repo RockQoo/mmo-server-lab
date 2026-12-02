@@ -165,17 +165,21 @@ public class SessionTest
     // 보내는 중(상대가 받지 않아 송신이 걸려 있음)에 상대가 RST 로 끊어도 알림은 한 번, 이유 Error, ConnectionReset. 수신과
     // 송신이 함께 실패하는 경로(리뷰 G32).
     // 송신이 걸린 채인 것은 테스트 쪽에서 보장한다(리뷰 R1-2, C++ 과 같다): 서버 소켓 SendBufferSize 0 + 접속 전 작은 수신 창 +
-    // 받지 않음. 첫 바이트가 도착한 것(Peek)으로 SendAsync 가 걸렸음을 확인한 뒤 끊는다. 200KB 는 수신 창(4KB)보다 커서 끝나지 않는다.
+    // 받지 않음. 첫 바이트가 도착한 것(Peek)으로 SendAsync 가 걸렸음을 확인한 뒤 끊는다.
+    // 송신 루프는 Pipe 조각(4KB)마다 SendAsync 하므로(리뷰 R2-1) 첫 패킷을 32KB 로 보내 첫 조각을 4KB 로 채우고, 수신 창을 조각보다
+    // 작게(1KB) 둔다. 그러면 첫 SendAsync 는 상대가 받지 않는 한 끝나지 않는다. 창이 4KB 면 첫 조각이 통째로 ACK 받고 끝나, 다음
+    // SendAsync 가 걸리기 전에 RST 가 올 수 있었다(도착량이 4096 에서 멈추는 것을 확인).
     [Fact]
     public async Task PeerResetWhileSendingNotifiesErrorOnce()
     {
         await using var server = new Server(new TestEvents(), onAccept: socket => socket.SendBufferSize = 0);
-        var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ReceiveBufferSize = 4096 }; // 접속 전에 정해야 수신 창이 작게 잡힌다
+        var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ReceiveBufferSize = 1024 }; // 접속 전에 정해야 수신 창이 작게 잡힌다
         await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.Port), TestContext.Current.CancellationToken);
         Assert.True(await WaitUntil(() => server.Sessions.Count == 1));
         var session = server.Sessions.First();
+        Assert.True(session.Send(Packet(0x0101, new byte[(32 * 1024) - PacketHeader.HeaderSize]))); // > 조각, > 창
         var packet = Packet(0x0101, new byte[1000]);
-        for (var i = 0; i < 200; ++i) // 200KB < 보낼 줄 상한(256KB)
+        for (var i = 0; i < 200; ++i) // 32KB + 200KB < 보낼 줄 상한(256KB)
         {
             Assert.True(session.Send(packet));
         }

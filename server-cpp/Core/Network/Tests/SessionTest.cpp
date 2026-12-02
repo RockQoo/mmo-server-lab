@@ -400,8 +400,9 @@ TEST_P(SessionLanes, PeerResetNotifiesErrorOnce)
 // 보내는 중(상대가 받지 않아 송신이 걸려 있음)에 상대가 RST 로 끊어도 알림은 한 번, 이유 Error. 수신과 송신이 함께
 // 실패하고 두 완료가 쥔 참조가 모두 놓여 세션이 사라진다(리뷰 G32).
 // 송신이 걸린 채인 것은 테스트 쪽에서 보장한다(리뷰 R1-2): 서버 소켓 SO_SNDBUF 0 + 접속 전 작은 수신 창 + 받지 않음.
-// 첫 바이트가 도착한 것(MSG_PEEK)으로 WSASend 가 걸렸음을 확인한 뒤 끊는다. 200KB 는 수신 창(4KB)보다 커서 끝나지
-// 않는다.
+// 첫 패킷은 수신 창보다 큰 32KB 하나다(리뷰 R2-1). 첫 WSASend 는 적어도 그 패킷을 통째로 담으므로 상대가 받지 않는
+// 한 끝나지 않는다. 그 첫 바이트가 도착한 것(MSG_PEEK)으로 WSASend 가 걸렸음을 확인한 뒤 끊는다(첫 패킷이 작으면
+// 그 송신은 ACK 로 끝날 수 있어, 다음 WSASend 가 걸리기 전에 RST 가 오면 송신 완료 오류 경로를 타지 않는다).
 TEST_P(SessionLanes, PeerResetWhileSendingNotifiesErrorOnce)
 {
     Server server(Network::MaxPacketSize, Network::DefaultMaxSendQueueBytes, TestClient::DisableSendBuffering);
@@ -409,8 +410,11 @@ TEST_P(SessionLanes, PeerResetWhileSendingNotifiesErrorOnce)
     ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 1; }));
     {
         const auto session = server.SessionAt(0);
+        const auto head =
+            Packet(0x0101, std::vector<std::byte>(std::size_t{32} * 1024 - Network::PacketHeaderSize)); // > 창
+        ASSERT_TRUE(session->Send(head));
         const auto packet = Packet(0x0101, std::vector<std::byte>(1000));
-        for (auto i = int32_t{0}; i < 200; ++i) // 200KB < 보낼 줄 상한(256KB)
+        for (auto i = int32_t{0}; i < 200; ++i) // 32KB + 200KB < 보낼 줄 상한(256KB)
         {
             ASSERT_TRUE(session->Send(packet));
         }
