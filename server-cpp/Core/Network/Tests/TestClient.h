@@ -116,4 +116,42 @@ namespace TestClient
         const auto got = recv(native, &byte, 1, 0);
         return got == 0 || (got < 0 && WSAGetLastError() != WSAETIMEDOUT);
     }
+
+    // 서버 쪽 소켓(Listener 가 받은 것)에 건다. SO_SNDBUF 0 이면 WSASend 가 커널 버퍼에 복사되고 바로 끝나지 않고,
+    // 상대가 받을 때까지 걸려 있다.
+    inline void DisableSendBuffering(const Network::Socket& socket)
+    {
+        const auto zero = int32_t{0};
+        EXPECT_EQ(setsockopt(static_cast<SOCKET>(socket.Native()), SOL_SOCKET, SO_SNDBUF,
+                             reinterpret_cast<const char*>(&zero), sizeof(zero)),
+                  0);
+    }
+
+    // 상대가 받지 않아 서버 송신이 걸린 채로 남게 하는 클라이언트. 수신 버퍼는 접속 전에 정해야 수신 창이 작게 잡힌다
+    // (접속 뒤에 바꾸면 이미 알린 창이 줄지 않는다). 받기는 5초까지만 기다린다.
+    inline Network::Socket ConnectWithSmallWindow(const uint16_t port)
+    {
+        auto client = Network::Socket{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
+        const auto native = static_cast<SOCKET>(client.Native());
+        const auto receiveBuffer = int32_t{4096};
+        EXPECT_EQ(setsockopt(native, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&receiveBuffer),
+                             sizeof(receiveBuffer)),
+                  0);
+        const DWORD timeoutMs = 5000;
+        setsockopt(native, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+        sockaddr_in remote{};
+        remote.sin_family = AF_INET;
+        remote.sin_port = htons(port);
+        inet_pton(AF_INET, "127.0.0.1", &remote.sin_addr);
+        EXPECT_EQ(connect(native, reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)), 0);
+        return client;
+    }
+
+    // 서버가 보낸 바이트가 도착할 때까지 기다린다(읽어 가지 않음: 수신 창은 그대로 찬다). 도착했으면 서버의 WSASend 가
+    // 걸린 것이다. 5초 안에 오지 않으면 false.
+    inline bool PeekArrived(const Network::Socket& client)
+    {
+        char byte{};
+        return recv(static_cast<SOCKET>(client.Native()), &byte, 1, MSG_PEEK) == 1;
+    }
 } // namespace TestClient

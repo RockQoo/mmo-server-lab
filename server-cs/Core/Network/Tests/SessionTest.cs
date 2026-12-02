@@ -47,10 +47,14 @@ public class SessionTest
         private readonly Listener _listener;
 
         public Server(TestEvents events, int maxPacketSize = PacketHeader.MaxPacketSize,
-                      int maxSendQueueBytes = Session.DefaultMaxSendQueueBytes)
+                      int maxSendQueueBytes = Session.DefaultMaxSendQueueBytes, Action<Socket>? onAccept = null) // onAccept: 세션을 시작하기 전에 소켓에 할 일
         {
             Events = events;
-            _listener = Listener.Open("127.0.0.1", 0, socket => Sessions.Enqueue(Session.Start(socket, events, maxPacketSize, maxSendQueueBytes)));
+            _listener = Listener.Open("127.0.0.1", 0, socket =>
+            {
+                onAccept?.Invoke(socket);
+                Sessions.Enqueue(Session.Start(socket, events, maxPacketSize, maxSendQueueBytes));
+            });
         }
 
         public TestEvents Events { get; }
@@ -160,12 +164,14 @@ public class SessionTest
 
     // 보내는 중(상대가 받지 않아 송신이 걸려 있음)에 상대가 RST 로 끊어도 알림은 한 번, 이유 Error, ConnectionReset. 수신과
     // 송신이 함께 실패하는 경로(리뷰 G32).
+    // 송신이 걸린 채인 것은 테스트 쪽에서 보장한다(리뷰 R1-2, C++ 과 같다): 서버 소켓 SendBufferSize 0 + 접속 전 작은 수신 창 +
+    // 받지 않음. 첫 바이트가 도착한 것(Peek)으로 SendAsync 가 걸렸음을 확인한 뒤 끊는다. 200KB 는 수신 창(4KB)보다 커서 끝나지 않는다.
     [Fact]
     public async Task PeerResetWhileSendingNotifiesErrorOnce()
     {
-        await using var server = new Server(new TestEvents());
-        var client = await Connect(server.Port);
-        client.ReceiveBufferSize = 4096; // 받지 않는다: 서버 송신이 걸린 채로 남는다
+        await using var server = new Server(new TestEvents(), onAccept: socket => socket.SendBufferSize = 0);
+        var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ReceiveBufferSize = 4096 }; // 접속 전에 정해야 수신 창이 작게 잡힌다
+        await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.Port), TestContext.Current.CancellationToken);
         Assert.True(await WaitUntil(() => server.Sessions.Count == 1));
         var session = server.Sessions.First();
         var packet = Packet(0x0101, new byte[1000]);
@@ -173,7 +179,8 @@ public class SessionTest
         {
             Assert.True(session.Send(packet));
         }
-        await Task.Delay(50, TestContext.Current.CancellationToken); // 송신 루프가 SendAsync 를 걸 시간
+        Assert.Equal(1, await client.ReceiveAsync(new byte[1], SocketFlags.Peek, TestContext.Current.CancellationToken)
+                                    .AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken)); // SendAsync 가 걸렸다
         client.LingerState = new LingerOption(true, 0); // 닫을 때 RST
         client.Dispose();
         Assert.True(await WaitUntil(() => !server.Events.Reasons.IsEmpty));

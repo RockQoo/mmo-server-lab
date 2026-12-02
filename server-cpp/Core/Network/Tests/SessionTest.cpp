@@ -19,6 +19,7 @@
 #include "Network/PacketHeader.h"
 #include "Network/Session.h"
 #include "Network/Socket.h"
+#include "Network/Tests/TestClient.h"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -177,21 +178,27 @@ namespace
     struct Server
     {
         explicit Server(const std::size_t maxPacketSize = Network::MaxPacketSize,
-                        const std::size_t maxSendQueueBytes = Network::DefaultMaxSendQueueBytes)
+                        const std::size_t maxSendQueueBytes = Network::DefaultMaxSendQueueBytes,
+                        std::function<void(const Socket&)> onAccept = {}) // 세션을 시작하기 전에 소켓에 할 일
         {
-            auto opened = Listener::Open(engine, "127.0.0.1", 0,
-                                         [this, maxPacketSize, maxSendQueueBytes](Socket socket)
-                                         {
-                                             auto& lane = network.LaneFor(nextKey.fetch_add(1));
-                                             auto session = Session::Start(engine, std::move(socket), events, lane,
-                                                                           maxPacketSize, maxSendQueueBytes);
-                                             EXPECT_TRUE(session.has_value()) << (session ? "" : session.error());
-                                             if (session)
-                                             {
-                                                 const std::scoped_lock lock{mutex};
-                                                 sessions.push_back(*session);
-                                             }
-                                         });
+            auto opened =
+                Listener::Open(engine, "127.0.0.1", 0,
+                               [this, maxPacketSize, maxSendQueueBytes, onAccept = std::move(onAccept)](Socket socket)
+                               {
+                                   if (onAccept)
+                                   {
+                                       onAccept(socket);
+                                   }
+                                   auto& lane = network.LaneFor(nextKey.fetch_add(1));
+                                   auto session = Session::Start(engine, std::move(socket), events, lane, maxPacketSize,
+                                                                 maxSendQueueBytes);
+                                   EXPECT_TRUE(session.has_value()) << (session ? "" : session.error());
+                                   if (session)
+                                   {
+                                       const std::scoped_lock lock{mutex};
+                                       sessions.push_back(*session);
+                                   }
+                               });
             EXPECT_TRUE(opened.has_value()) << (opened ? "" : opened.error());
             listener = std::move(*opened);
         }
@@ -392,13 +399,13 @@ TEST_P(SessionLanes, PeerResetNotifiesErrorOnce)
 
 // 보내는 중(상대가 받지 않아 송신이 걸려 있음)에 상대가 RST 로 끊어도 알림은 한 번, 이유 Error. 수신과 송신이 함께
 // 실패하고 두 완료가 쥔 참조가 모두 놓여 세션이 사라진다(리뷰 G32).
+// 송신이 걸린 채인 것은 테스트 쪽에서 보장한다(리뷰 R1-2): 서버 소켓 SO_SNDBUF 0 + 접속 전 작은 수신 창 + 받지 않음.
+// 첫 바이트가 도착한 것(MSG_PEEK)으로 WSASend 가 걸렸음을 확인한 뒤 끊는다. 200KB 는 수신 창(4KB)보다 커서 끝나지
+// 않는다.
 TEST_P(SessionLanes, PeerResetWhileSendingNotifiesErrorOnce)
 {
-    Server server;
-    auto client = Connect(server.listener->Port());
-    const auto receiveBuffer = int32_t{4096}; // 받지 않는다: 서버 송신이 걸린 채로 남는다
-    setsockopt(static_cast<SOCKET>(client.Native()), SOL_SOCKET, SO_RCVBUF,
-               reinterpret_cast<const char*>(&receiveBuffer), sizeof(receiveBuffer));
+    Server server(Network::MaxPacketSize, Network::DefaultMaxSendQueueBytes, TestClient::DisableSendBuffering);
+    auto client = TestClient::ConnectWithSmallWindow(server.listener->Port());
     ASSERT_TRUE(WaitUntil([&] { return server.SessionCount() == 1; }));
     {
         const auto session = server.SessionAt(0);
@@ -408,7 +415,7 @@ TEST_P(SessionLanes, PeerResetWhileSendingNotifiesErrorOnce)
             ASSERT_TRUE(session->Send(packet));
         }
     }
-    std::this_thread::sleep_for(50ms); // Flush 가 WSASend 를 걸 시간
+    ASSERT_TRUE(TestClient::PeekArrived(client)); // WSASend 가 걸렸다
     const linger abort{.l_onoff = 1, .l_linger = 0};
     setsockopt(static_cast<SOCKET>(client.Native()), SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&abort),
                sizeof(abort));
@@ -419,9 +426,11 @@ TEST_P(SessionLanes, PeerResetWhileSendingNotifiesErrorOnce)
     EXPECT_TRUE(WaitUntil([&] { return server.AllSessionsGone(); }));
     const std::scoped_lock lock{server.events.mutex};
     EXPECT_EQ(server.events.reasons, std::vector{DisconnectReason::Error});
-    // IOCP 완료가 주는 Windows 오류 번호(IocpCore.h: 64 연결이 끊김). WSAECONNRESET(10054) 이 아니다. C# 은
-    // ConnectionReset
-    EXPECT_EQ(server.events.osErrors, std::vector<uint32_t>{ERROR_NETNAME_DELETED});
+    // 오류 번호는 어느 완료가 먼저 이유를 적었는지에 따라 다르다(리뷰 R1-2: 송신을 정말 걸어 두자 드러남). 수신 완료가
+    // 먼저면 64(ERROR_NETNAME_DELETED), 송신 완료가 먼저면 10054(WSAECONNRESET). C# 은 두 경로 모두 ConnectionReset
+    ASSERT_EQ(server.events.osErrors.size(), 1u);
+    const auto osError = server.events.osErrors[0];
+    EXPECT_TRUE(osError == ERROR_NETNAME_DELETED || osError == WSAECONNRESET) << osError;
 }
 
 // 상대가 먼저 닫아 끊기기 시작한 뒤(IsConnected false)에 부른 Disconnect 는 이유를 바꾸지 않는다(리뷰 G48). 다른
