@@ -481,45 +481,32 @@ TEST(SessionPool, SlowReceiverOverflowDisconnects)
 
 // 송신 상한은 보내는 중인 것(sending)까지 센다(리뷰 G05). 서버 쪽 소켓의 SO_SNDBUF 를 0 으로 두면 WSASend 는 커널
 // 버퍼에 복사되지 않아 상대가 받을 때까지 끝나지 않는다. 상대의 수신 창을 작게 두고 받지 않는다.
-// 1) 앞부분(수신 창보다 큼)과 뒷부분을 상한 아래로 쌓는다. 수신 창이 차서 앞부분의 송신이 걸린 채 끝나지 않고, 뒤는
-//    줄에 쌓인다.
-// 2) 상대가 앞부분만 받는다. 걸린 송신이 끝나 줄에 쌓인 것이 한 번에 걸리고, 수신 창이 다시 차서 끝나지 않는다.
+// 1) 앞부분을 수신 창보다 큰 패킷 하나로 먼저 보낸다. 첫 Send 는 그 패킷 하나만 바로 WSASend 하고, 수신 창이
+//    차서 끝나지 않는다. 그래서 뒤에 보내는 뒷부분은 모두 줄에 쌓인다(리뷰 R1-3: 앞부분을 작은 패킷 여럿으로 보내면
+//    첫 패킷만 걸리고 그 완료가 줄을 언제 가져가느냐에 따라 묶음이 나뉘어, 수정을 빼도 절반쯤 통과했다).
+// 2) 상대가 앞부분만 받는다. 걸린 송신이 끝나 줄에 쌓인 뒷부분이 한 번에 걸리고, 수신 창이 다시 차서 끝나지 않는다.
+//    뒷부분의 첫 바이트가 도착한 것(MSG_PEEK, 읽지 않음)으로 걸렸음을 확인한다.
 // 3) 끊길 때까지 더 쌓는다. 상대가 받지 않은 총량(뒷부분 + 3)은 상한 + 수신 창을 넘지 않아야 한다. 보내는 중인 것을
 //    빼고 세면 3)에서 상한만큼 더 받아 약 2배가 된다.
 TEST(SessionPool, SendLimitCountsBytesInFlight)
 {
     constexpr auto Limit = std::size_t{256} * 1024;
     constexpr auto Slack = Limit / 2; // 상대 수신 창(4KB)과 커널이 받아 둔 양의 여유. 2배와 구분할 만큼만 크다
-    Server server(1, Network::MaxPacketSize, Limit, // 중괄호면 C4868
-                  [](const Socket& socket)
-                  {
-                      const auto zero = int32_t{0};
-                      EXPECT_EQ(setsockopt(static_cast<SOCKET>(socket.Native()), SOL_SOCKET, SO_SNDBUF,
-                                           reinterpret_cast<const char*>(&zero), sizeof(zero)),
-                                0);
-                  });
-    auto client = Socket{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
-    const auto rcvBuf = int32_t{4096}; // 접속 전에 정해야 수신 창이 작게 잡힌다
-    ASSERT_EQ(setsockopt(static_cast<SOCKET>(client.Native()), SOL_SOCKET, SO_RCVBUF,
-                         reinterpret_cast<const char*>(&rcvBuf), sizeof(rcvBuf)),
-              0);
-    sockaddr_in remote{};
-    remote.sin_family = AF_INET;
-    remote.sin_port = htons(server.listener->Port());
-    inet_pton(AF_INET, "127.0.0.1", &remote.sin_addr);
-    ASSERT_EQ(connect(static_cast<SOCKET>(client.Native()), reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)),
-              0);
+    Server server(1, Network::MaxPacketSize, Limit, DisableSendBuffering); // 중괄호면 C4868
+    auto client = ConnectWithSmallWindow(server.listener->Port());
     ASSERT_TRUE(WaitUntil([&] { return server.HandleCount() == 1; }));
     const auto handle = *server.HandleAt(0);
+    const auto head =
+        Packet(0x0101, std::vector<std::byte>(std::size_t{32} * 1024 - Network::PacketHeaderSize)); // > 창
     const auto packet = Packet(0x0101, std::vector<std::byte>(1000));
-    constexpr auto Head = std::size_t{32}; // 32KB > 수신 창
-    const auto tail = Limit / packet.size() - Head - 2;
-    for (auto i = std::size_t{}; i < Head + tail; ++i)
+    const auto tail = (Limit - head.size()) / packet.size() - 2;
+    ASSERT_TRUE(server.pool.Send(handle, head));
+    for (auto i = std::size_t{}; i < tail; ++i)
     {
         ASSERT_TRUE(server.pool.Send(handle, packet));
     }
-    ASSERT_EQ(RecvExactly(client, Head * packet.size()).size(), Head * packet.size());
-    std::this_thread::sleep_for(std::chrono::milliseconds{500}); // 줄에 쌓인 것이 걸릴 때까지(지연 ACK 여유)
+    ASSERT_EQ(RecvExactly(client, head.size()).size(), head.size());
+    ASSERT_TRUE(PeekArrived(client)); // 줄에 쌓였던 뒷부분이 한 송신으로 걸렸다
     auto more = std::size_t{};
     while (more < 10'000 && server.pool.Send(handle, packet))
     {
