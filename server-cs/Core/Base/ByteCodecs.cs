@@ -209,9 +209,15 @@ public readonly struct ArrayCodec<T, TCodec> : IByteCodec<T[]> where TCodec : IB
         }
 
         var count = reader.ReadCount();
-        var items = new T[count];
+        // 개수는 원소마다 1바이트로만 검사했다. 처음 배열은 남은 바이트 이하로 잡고(리뷰 G16·R1-5, ListCodec 과 같다), 모자라면
+        // 두 배씩 늘린다. 늘릴 때도 count 를 넘지 않아 끝까지 읽으면 길이가 정확히 count 다
+        var items = new T[Math.Min(count, reader.Remaining / Unsafe.SizeOf<T>())];
         for (var i = 0; i < count && reader.IsValid; i++)
         {
+            if (i == items.Length)
+            {
+                Array.Resize(ref items, Math.Min(count, Math.Max(items.Length * 2, 4)));
+            }
             items[i] = TCodec.Read(ref reader);
         }
         return reader.IsValid ? items : [];

@@ -159,7 +159,12 @@ public class ByteRWTest
     private const int FalseCount = 1000;
     private const int AllocationLimit = FalseCount + 512;
 
-    // 배열(ArrayCodec 일반 경로)은 최종 크기의 배열이 필요해 고칠 방법을 고르는 중이다(리뷰 R1-5, 아직 남은 바이트의 8배를 잡는다).
+    [Fact]
+    public void NonBlittableArrayDoesNotReserveMoreThanRemaining()
+    {
+        Assert.InRange(FailedReadAllocation<string[], ArrayCodec<string, StringCodec>>(), 0, AllocationLimit);
+    }
+
     [Fact]
     public void NonBlittableListDoesNotReserveMoreThanRemaining()
     {
@@ -171,6 +176,21 @@ public class ByteRWTest
     {
         Assert.InRange(FailedReadAllocation<Dictionary<string, string>, DictionaryCodec<string, string, StringCodec, StringCodec>>(),
                        0, AllocationLimit);
+    }
+
+    // 원소 바이트가 원소 크기(참조 8B)보다 작아 처음 배열이 모자라도, 늘려 가며 끝까지 읽어 길이가 정확히 개수다(리뷰 R1-5).
+    [Fact]
+    public void NonBlittableArrayGrowsToExactCount()
+    {
+        string[] values = [.. Enumerable.Range(0, 100).Select(i => ((char)('a' + (i % 26))).ToString())];
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new ByteWriter(buffer);
+        writer.Write<string[], ArrayCodec<string, StringCodec>>(values);
+        Assert.True(writer.IsValid);
+        var reader = new ByteReader(buffer.WrittenSpan);
+        var read = reader.Read<string[], ArrayCodec<string, StringCodec>>();
+        Assert.True(reader.IsValid);
+        Assert.Equal(values, read);
     }
 
     // 실패하는 읽기 한 번이 할당한 바이트. 처음 한 번은 버린다(정적 초기화 같은 한 번만 하는 할당).
