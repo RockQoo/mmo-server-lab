@@ -283,6 +283,31 @@ public sealed class SchedulerTest
         Assert.Equal(1, ran); // DisposeAsync 가 돌아오기 전에 넣은 회차는 Lane 이 처리한다
     }
 
+    // 리뷰 G40 다시 리뷰 R1: Cancel 로 이미 목록에서 지운 타이머의 콜백이 돌고 있어도 DisposeAsync 는 그 콜백이 끝날 때까지
+    // 돌아오지 않는다(돌아온 뒤 그 콜백이 Lane 에 넣지 않게). 취소 표시 때문에 일은 돌지 않는다.
+    [Fact]
+    public async Task DisposeWaitsForCanceledTimerCallbackInFlight()
+    {
+        var time = new InFlightTimeProvider();
+        await using var lane = new Lane();
+        var scheduler = new Scheduler(time);
+        var ran = 0; // Lane 의 일만 쓴다
+        var id = scheduler.After(TimeSpan.FromSeconds(1), lane, () => ran++);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        time.Timers.Single().StartCallback(release.Task);
+        Assert.True(scheduler.Cancel(id));
+
+        var disposing = scheduler.DisposeAsync().AsTask();
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Assert.False(disposing.IsCompleted, "DisposeAsync returned while a canceled timer callback was still running");
+
+        release.SetResult();
+        await disposing.WaitAsync(s_patience, TestContext.Current.CancellationToken);
+        Assert.True(time.Timers.Single().CallbackFinished);
+        await DrainAsync(lane);
+        Assert.Equal(0, ran);
+    }
+
     // 콜백을 시간이 아니라 시험이 시작시키는 시계. DisposeAsync 는 도는 콜백이 끝난 뒤 끝난다(System 타이머와 같다)
     private sealed class InFlightTimeProvider : TimeProvider
     {

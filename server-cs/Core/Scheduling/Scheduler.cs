@@ -30,6 +30,7 @@ public sealed class Scheduler : IAsyncDisposable
     private ulong _lastId;                                     // _lock 이 지킨다
     private bool _disposed;                                    // _lock 이 지킨다
     private Task? _disposing;                                  // _lock 이 지킨다. 처음 DisposeAsync 가 만든다
+    private readonly List<Task> _canceling = [];               // _lock 이 지킨다. Cancel 이 멈춘 타이머의 콜백 끝
 
     // timeProvider 를 주지 않으면 TimeProvider.System(실제 시계)
     public Scheduler(TimeProvider? timeProvider = null)
@@ -51,23 +52,58 @@ public sealed class Scheduler : IAsyncDisposable
     public bool Cancel(TimerId id)
     {
         Entry? entry;
+        TaskCompletionSource? stopped = null;
         lock (_lock)
         {
             if (!_entries.Remove(id.Value, out entry))
             {
                 return false;
             }
+            if (entry.Timer is not null)
+            {
+                // 목록에서 지우는 것과 같은 잠금 안에서 적는다: 그사이 DisposeAsync 가 와도 이 타이머의 콜백을 기다린다
+                // (리뷰 G40 다시 리뷰 R1: 지운 타이머의 도는 콜백이 DisposeAsync 뒤에 Lane 에 넣지 않게)
+                stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _canceling.RemoveAll(static task => task.IsCompleted);
+                _canceling.Add(stopped.Task);
+            }
         }
-        entry.Timer?.Dispose(); // 다음 회차를 막는다(이미 Lane 에 넣은 회차는 아래 표시로)
+        if (entry.Timer is { } timer && stopped is not null)
+        {
+            // 다음 회차를 막는다(이미 Lane 에 넣은 회차는 아래 표시로). 기다리지는 않는다: 도는 콜백이 없으면 바로 끝난다
+            var stopping = timer.DisposeAsync();
+            if (stopping.IsCompletedSuccessfully)
+            {
+                stopped.SetResult();
+            }
+            else
+            {
+                _ = SetWhenDone(stopping, stopped);
+            }
+        }
         return entry.TryClaim(); // 먼저 표시한 쪽이 이긴다(한 번짜리가 막 돌기 시작했으면 false)
+    }
+
+    private static async Task SetWhenDone(ValueTask stopping, TaskCompletionSource stopped)
+    {
+        try
+        {
+            await stopping.ConfigureAwait(false);
+        }
+        finally
+        {
+            stopped.SetResult();
+        }
     }
 
     // 남은 타이머를 모두 멈추고, 이미 시작한 타이머 콜백이 끝날 때까지 기다린다(ITimer.DisposeAsync). 돌아온 뒤에는 Lane 에
     // 새 회차가 들어가지 않는다. 그 전에 이미 넣은 회차는 Lane 이 처리한다(C++ Stop 이 타이머 스레드를 join 하는 것과 같은 뜻,
-    // 리뷰 G40). 여러 번·여러 스레드에서 불러도 되고, 모두 처음 호출이 끝날 때까지 기다린다.
+    // 리뷰 G40). Cancel 로 지운 타이머의 도는 콜백도 기다린다. 여러 번·여러 스레드에서 불러도 되고, 모두 처음 호출이 끝날
+    // 때까지 기다린다.
     public async ValueTask DisposeAsync()
     {
         Entry[] remaining = [];
+        Task[] canceling = [];
         TaskCompletionSource? done = null;
         Task? running;
         lock (_lock)
@@ -78,6 +114,8 @@ public sealed class Scheduler : IAsyncDisposable
                 _disposed = true;
                 remaining = [.. _entries.Values];
                 _entries.Clear();
+                canceling = [.. _canceling];
+                _canceling.Clear();
                 done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _disposing = done.Task;
             }
@@ -97,6 +135,7 @@ public sealed class Scheduler : IAsyncDisposable
                     await timer.DisposeAsync().ConfigureAwait(false);
                 }
             }
+            await Task.WhenAll(canceling).ConfigureAwait(false);
         }
         finally
         {
