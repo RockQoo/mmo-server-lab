@@ -153,6 +153,47 @@ public class ByteRWTest
         Assert.False(reference.IsValid);
     }
 
+    // 리뷰 G16·R1-5(C++ NonBlittableSequenceDoesNotReserveMoreThanRemaining 과 같은 입력): 원소별로 읽는 컨테이너는 거짓 개수로
+    // 남은 바이트보다 큰 메모리를 미리 잡지 않는다. 개수 1000(남은 바이트와 같아 ReadCount 는 통과) + 첫 원소 길이 65535(곧 실패).
+    // 할당량은 이 스레드가 할당한 바이트(GC.GetAllocatedBytesForCurrentThread)로 잰다. 여유는 객체 머리·빈 컨테이너 몫이다.
+    private const int FalseCount = 1000;
+    private const int AllocationLimit = FalseCount + 512;
+
+    // 배열(ArrayCodec 일반 경로)은 최종 크기의 배열이 필요해 고칠 방법을 고르는 중이다(리뷰 R1-5, 아직 남은 바이트의 8배를 잡는다).
+    [Fact]
+    public void NonBlittableListDoesNotReserveMoreThanRemaining()
+    {
+        Assert.InRange(FailedReadAllocation<List<string>, ListCodec<string, StringCodec>>(), 0, AllocationLimit);
+    }
+
+    [Fact]
+    public void DictionaryDoesNotReserveMoreThanRemaining()
+    {
+        Assert.InRange(FailedReadAllocation<Dictionary<string, string>, DictionaryCodec<string, string, StringCodec, StringCodec>>(),
+                       0, AllocationLimit);
+    }
+
+    // 실패하는 읽기 한 번이 할당한 바이트. 처음 한 번은 버린다(정적 초기화 같은 한 번만 하는 할당).
+    private static long FailedReadAllocation<T, TCodec>() where TCodec : IByteCodec<T>
+    {
+        var data = new byte[2 + FalseCount];
+        data[0] = FalseCount & 0xFF;
+        data[1] = FalseCount >> 8;
+        data[2] = 0xFF;
+        data[3] = 0xFF;
+        var allocated = 0L;
+        for (var i = 0; i < 2; i++)
+        {
+            var reader = new ByteReader(data);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var value = reader.Read<T, TCodec>();
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.False(reader.IsValid);
+            GC.KeepAlive(value);
+        }
+        return allocated;
+    }
+
     // GetSpan에 요청한 크기 중 가장 큰 값을 기록하는 버퍼.
     private sealed class SizeHintRecorder : IBufferWriter<byte>
     {

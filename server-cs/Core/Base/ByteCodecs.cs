@@ -264,7 +264,9 @@ public readonly struct ListCodec<T, TCodec> : IByteCodec<List<T>> where TCodec :
         }
 
         var count = reader.ReadCount();
-        var items = new List<T>(count);
+        // 개수는 원소마다 1바이트로만 검사했다. 미리 잡는 메모리는 남은 바이트 이하로(리뷰 G16·R1-5, C++ ReadSequence 와 같다).
+        // 모자라면 넣으면서 늘어난다
+        var items = new List<T>(Math.Min(count, reader.Remaining / Unsafe.SizeOf<T>()));
         for (var i = 0; i < count && reader.IsValid; i++)
         {
             items.Add(TCodec.Read(ref reader));
@@ -332,7 +334,10 @@ public readonly struct DictionaryCodec<TKey, TValue, TKeyCodec, TValueCodec> : I
     {
         // 쌍은 최소 1바이트로 본다. 키나 값 한쪽은 0바이트일 수 있다(C++ map 도 허용). 둘 다 0바이트인 쌍은 C++ 처럼 지원하지 않는다.
         var count = reader.ReadCount();
-        var items = new Dictionary<TKey, TValue>(count);
+        // 미리 잡는 메모리는 남은 바이트 이하로(리뷰 G16·R1-5). 칸 하나 = 버킷 4 + 항목(해시 4 + 다음 4 + 키 + 값)으로 어림한다.
+        // 모자라면 넣으면서 늘어난다
+        var slotBytes = 12 + Unsafe.SizeOf<TKey>() + Unsafe.SizeOf<TValue>();
+        var items = new Dictionary<TKey, TValue>(Math.Min(count, reader.Remaining / slotBytes));
         for (var i = 0; i < count && reader.IsValid; i++)
         {
             var key = TKeyCodec.Read(ref reader);
