@@ -157,8 +157,8 @@ public class LaneTest
         var ct = TestContext.Current.CancellationToken;
         for (var round = 0; round < Rounds; round++)
         {
+            using var gate = new ManualResetEventSlim(false); // Lane 보다 먼저 만들어 Lane 이 멈춘 뒤에 Dispose 된다
             await using var lane = new Lane(); // 끝에 한 번 더 멈추는 것도 된다
-            using var gate = new ManualResetEventSlim(false);
             var ran = 0;
             Assert.True(lane.TryPost(gate.Wait));
             for (var i = 0; i < Jobs; i++)
@@ -173,8 +173,14 @@ public class LaneTest
                 await lane.DisposeAsync();
                 seen[d] = Volatile.Read(ref ran);
             }, ct)).ToArray();
-            Assert.True(start.SignalAndWait(patience, ct));
-            gate.Set();
+            try
+            {
+                Assert.True(start.SignalAndWait(patience, ct));
+            }
+            finally
+            {
+                gate.Set(); // 장벽이 실패해도 막은 일을 푼다. 안 풀면 await using 의 DisposeAsync 가 영원히 기다린다
+            }
             await Task.WhenAll(disposers).WaitAsync(patience, ct);
 
             Assert.All(seen, n => Assert.Equal(Jobs, n));
