@@ -334,4 +334,27 @@ public class PacketDispatcherTest
         Assert.True(await WaitUntil(() => Volatile.Read(ref handled) == 1));
         Assert.Equal(0, server.Events.Disconnects);
     }
+
+    // 모르는 번호로 일찍 false 를 돌려주는 경로는 할당하지 않는다(리뷰 G44: 매개변수를 캡처하는 람다의 클로저는 메서드
+    // 시작에서 만들어진다, performance.html 사례 9). 이 스레드의 할당 바이트로 잰다.
+    [Fact]
+    public async Task UnknownIdDoesNotAllocate()
+    {
+        await using var server = new Server();
+        server.Dispatcher.Register(EchoId, server.Basic, (_, _, _) => { });
+        var sessions = new ConcurrentQueue<Session>();
+        await using var listener = Listener.Open("127.0.0.1", 0, socket => sessions.Enqueue(Session.Start(socket, server.Events)));
+        using var client = await Connect(listener.Port);
+        Assert.True(await WaitUntil(() => !sessions.IsEmpty));
+        sessions.TryPeek(out var session);
+        var unknown = new PacketHeader(PacketHeader.HeaderSize, 0x7777);
+        Assert.False(server.Dispatcher.TryDispatch(session!, unknown, ReadOnlySequence<byte>.Empty)); // JIT 데우기
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 100; i++)
+        {
+            server.Dispatcher.TryDispatch(session!, unknown, ReadOnlySequence<byte>.Empty);
+        }
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
 }

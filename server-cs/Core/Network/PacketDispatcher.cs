@@ -56,12 +56,7 @@ public sealed class PacketDispatcher
             return false;
         }
         var copy = body.ToArray(); // body 는 PipeReader 버퍼를 가리키므로(OnPacket 안에서만 유효) 복사해 넘긴다
-        var handler = entry.Handler;
-        if (!entry.Group.LaneFor(session.Id).TryPost(() =>
-            {
-                handler(session, header, copy);
-                session.ReleaseRecv(bytes);
-            }))
+        if (!Post(entry.Group.LaneFor(session.Id), entry.Handler, session, header, copy, bytes))
         {
             session.ReleaseRecv(bytes);
             return false;
@@ -70,4 +65,13 @@ public sealed class PacketDispatcher
     }
 
     public bool Contains(ushort id) => _entries.ContainsKey(id);
+
+    // 람다를 따로 둔다: TryDispatch 안에 두면 매개변수를 캡처하는 클로저가 메서드 시작에서 만들어져, 일찍 false 로 나가는
+    // 경로(모르는 번호)도 할당한다(리뷰 G44, performance.html 사례 9).
+    private static bool Post(Lane lane, PacketHandler handler, Session session, PacketHeader header, byte[] copy, int bytes) =>
+        lane.TryPost(() =>
+        {
+            handler(session, header, copy);
+            session.ReleaseRecv(bytes);
+        });
 }
