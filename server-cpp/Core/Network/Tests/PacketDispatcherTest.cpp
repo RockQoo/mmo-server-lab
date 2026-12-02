@@ -32,6 +32,7 @@ namespace
 {
     constexpr uint16_t EchoId{0x0101};
     constexpr uint16_t RecordId{0x0102};
+    constexpr uint16_t ClosedLaneId{0x0103};
 
     // Network Lane 의 OnPacket 이 Dispatcher 에 넘기고, 모르는 번호면 끊는다(서버가 할 일).
     class DispatchEvents final : public Network::SessionEvents
@@ -50,6 +51,11 @@ namespace
         {
             if (!dispatcher.Dispatch(session, header, body))
             {
+                if (header.id == keepOnRejectId.load())
+                {
+                    rejectedKept.fetch_add(1, std::memory_order_relaxed); // 끊지 않고 세기만(리뷰 G18 거절 시험)
+                    return;
+                }
                 unknown.fetch_add(1, std::memory_order_relaxed);
                 session.Disconnect();
             }
@@ -63,6 +69,8 @@ namespace
 
         const PacketDispatcher& dispatcher;
         std::atomic<uint32_t> unknown{};
+        std::atomic<uint16_t> keepOnRejectId{}; // 0 이 아니면 이 번호의 거절은 끊지 않는다
+        std::atomic<uint32_t> rejectedKept{};
         std::atomic<uint32_t> disconnects{};
         std::atomic<DisconnectReason> lastReason{DisconnectReason::None};
     };
@@ -289,6 +297,65 @@ TEST_P(PacketDispatcherLanes, PendingOverLimitDisconnects)
     release.set_value(); // 멈춘 처리 함수를 풀어 준다(그룹이 멈출 때 기다리지 않게)
     EXPECT_EQ(server.events.lastReason.load(), DisconnectReason::RecvOverflow);
     EXPECT_TRUE(ServerClosed(client));
+}
+
+// 처리가 끝난 패킷의 몫은 상한에서 돌려받는다(리뷰 G18, C# 과 같은 시험): 상한 1KB 에서 104바이트 패킷을 5개씩 보내고
+// 처리되기를 기다리기를 50번(합 26,000바이트 = 상한의 25배) 해도 끊기지 않는다. 처리 뒤 ReleaseRecv 가 빠지면 10번째
+// 패킷에서 RecvOverflow 로 끊긴다.
+TEST_P(PacketDispatcherLanes, ProcessedPacketsReturnPendingBudget)
+{
+    constexpr auto Batches = uint32_t{50};
+    constexpr auto PerBatch = uint32_t{5}; // 처리 직후 아직 돌려받기 전인 1개를 더해도 6 x 104 = 624 < 1024
+    Server server;
+    server.maxPendingRecvBytes = 1024;
+    std::atomic<uint32_t> handled{};
+    server.dispatcher.Register(RecordId, server.basic, [&handled](Session&, PacketHeader, std::span<const std::byte>)
+                               { handled.fetch_add(1, std::memory_order_relaxed); });
+    server.Open();
+    const auto client = Connect(server.listener->Port());
+    const auto packet = Packet(RecordId, std::vector<std::byte>(100));
+    for (auto batch = uint32_t{1}; batch <= Batches; ++batch)
+    {
+        for (auto i = uint32_t{0}; i < PerBatch; ++i)
+        {
+            Send(client, packet);
+        }
+        const auto expected = batch * PerBatch;
+        ASSERT_TRUE(WaitUntil([&] { return handled.load() == expected || server.events.disconnects.load() != 0; }))
+            << "batch " << batch << ": handled " << handled.load();
+        ASSERT_EQ(server.events.disconnects.load(), 0u) << "batch " << batch;
+    }
+    EXPECT_EQ(handled.load(), Batches * PerBatch);
+}
+
+// Lane 이 멈춰 넘기지 못한 패킷의 몫도 돌려받는다(리뷰 G18, C# 과 같은 시험): 멈춘 그룹에 등록한 번호를
+// 50번(5,200바이트 > 상한 1KB) 보내도 RecvOverflow 로 끊기지 않고, 그 뒤 정상 번호가 처리된다. 거절 뒤 ReleaseRecv 가
+// 빠지면 10번째에서 끊긴다.
+TEST_P(PacketDispatcherLanes, LaneRejectReturnsPendingBudget)
+{
+    Messaging::LaneGroup closed("Closed", 1); // 서버보다 오래(표가 가리킨다)
+    closed.Stop();                            // 멈춘 그룹: Post 가 false
+    Server server;
+    server.maxPendingRecvBytes = 1024;
+    server.events.keepOnRejectId = ClosedLaneId;
+    std::atomic<uint32_t> handled{};
+    server.dispatcher.Register(ClosedLaneId, closed, [](Session&, PacketHeader, std::span<const std::byte>) {});
+    server.dispatcher.Register(RecordId, server.basic, [&handled](Session&, PacketHeader, std::span<const std::byte>)
+                               { handled.fetch_add(1, std::memory_order_relaxed); });
+    server.Open();
+    const auto client = Connect(server.listener->Port());
+    const auto rejected = Packet(ClosedLaneId, std::vector<std::byte>(100));
+    for (auto i = int32_t{0}; i < 50; ++i)
+    {
+        Send(client, rejected);
+    }
+    ASSERT_TRUE(
+        WaitUntil([&] { return server.events.rejectedKept.load() == 50u || server.events.disconnects.load() != 0; }))
+        << "rejected " << server.events.rejectedKept.load();
+    EXPECT_EQ(server.events.disconnects.load(), 0u);
+    Send(client, Packet(RecordId, std::vector<std::byte>(100)));
+    EXPECT_TRUE(WaitUntil([&] { return handled.load() == 1u; }));
+    EXPECT_EQ(server.events.disconnects.load(), 0u);
 }
 
 #pragma warning(pop)
