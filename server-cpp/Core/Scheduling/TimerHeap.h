@@ -8,7 +8,6 @@
 #include <queue>
 #include <unordered_map>
 #include <utility>
-#include <vector>
 
 #include "Base/StrongId.h"
 
@@ -88,11 +87,15 @@ namespace Scheduling
             TimePoint due;
             uint64_t id;
 
-            // 시각 → 번호 순. 같은 시각은 먼저 넣은 것(번호가 작은 것)이 먼저다
-            auto operator<=>(const Slot&) const noexcept = default;
+            // priority_queue 는 큰 것을 위에 두므로 "나중 것이 작다"로 비교한다. 같은 시각은 번호가 작은 것(먼저 넣은
+            // 것)이 먼저다. 기본 operator<=> + std::greater<> 는 RunDue·Mixed 가 10~50% 느려(리뷰 C1-03, 두 번 재서
+            // 같은 방향) 손으로 쓴 비교를 둔다.
+            bool operator<(const Slot& other) const noexcept
+            {
+                return due != other.due ? due > other.due : id > other.id;
+            }
         };
-        // priority_queue 는 비교에서 큰 것을 위에 둔다. greater 로 가장 이른 칸이 위에 오게 한다
-        using Heap = std::priority_queue<Slot, std::vector<Slot>, std::greater<>>;
+        using Heap = std::priority_queue<Slot>;
 
         void PopStale();
         void CompactIfMostlyStale();

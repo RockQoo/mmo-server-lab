@@ -112,6 +112,26 @@ TEST(ConfigReader, ValueThatDoesNotFitFails)
     ExpectError(R"({ "port": 1, "verbose": false, "tickSeconds": -1e100, "lanes": [] })", "/tickSeconds value");
 }
 
+// 리뷰 C1-05: 좁은 정수 타입의 정확한 경계(부호 있는 쪽의 최솟값 아래 포함)
+TEST(ConfigReader, NarrowIntegerBoundaries)
+{
+    const auto lane = [](const std::string& count)
+    { return ConfigReader::Parse<LaneConfig>(R"({ "name": "a", "count": )" + count + " }", "test.json"); };
+    ASSERT_TRUE(lane("-2147483648").has_value());
+    EXPECT_EQ(lane("-2147483648")->count, INT32_MIN);
+    ASSERT_TRUE(lane("2147483647").has_value());
+    EXPECT_EQ(lane("2147483647")->count, INT32_MAX);
+    EXPECT_FALSE(lane("-2147483649").has_value());
+    EXPECT_FALSE(lane("2147483648").has_value());
+
+    ExpectError(R"({ "port": 65536, "verbose": false, "tickSeconds": 1, "lanes": [] })",
+                "/port value 65536 is out of range");
+    const auto top = ConfigReader::Parse<TestConfig>(
+        R"({ "port": 65535, "verbose": false, "tickSeconds": 1, "lanes": [] })", "test.json");
+    ASSERT_TRUE(top.has_value()) << top.error();
+    EXPECT_EQ(top->port, 65535);
+}
+
 TEST(ConfigReader, SixtyFourBitLimits)
 {
     const auto edge =

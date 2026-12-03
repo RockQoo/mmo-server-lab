@@ -28,18 +28,18 @@ C++23 문법과 표준 라이브러리를 최대한 쓴다(CLAUDE.md "언어 버
 | `using enum` | `case Kind::A:` 반복 | `ToString(LaneGroupKind)` |
 | ranges 알고리즘·views(`fold_left`, `views::reverse`, `ranges::equal`, `from_range`) | 손으로 쓴 반복문, 반복자 쌍 | `UnitOfWork::Rollback`, `TimerHeap` |
 | `std::in_range<T>(값)` | `numeric_limits` 비교 | `ConfigReader` 정수 범위 |
-| `std::move_only_function`(여러 스레드가 부르면 `... const`) | `std::function` | `RuidGenerator::Clock`, `PacketDispatcher::Handler` |
 | static `operator()`(상태 없는 함수 객체) | `const` 멤버 `operator()` | `ObjectPool::Deleter`, `std::hash<StrongId>` |
-| 기본 `operator<=>` | 손으로 쓴 `operator<` | `TimerHeap::Slot` |
 | `std::is_scoped_enum_v` | `std::is_enum_v` | 로그 카테고리, 에러 코드 |
 | `string::contains` | `find(...) != npos` | 테스트 |
 | `std::jthread` | `std::thread` + `join` | Lane, 테스트 |
 
 **일부러 쓰지 않는 것**(새 방식이지만 이유가 있다):
 
+- 기본 `operator<=>` + `std::greater<>`(`TimerHeap::Slot`): 손으로 쓴 `operator<` 보다 TimerBench RunDue·Mixed 가 10~50% 느렸다(2026-12-03, 새→옛→새로 재서 같은 방향). 힙 비교는 push·pop 마다 불리는 성능 경로라 손으로 쓴 비교를 둔다.
 - `0uz`: `std::size_t` 에만 있는 접미사라 `int32_t{0}` 과 모양이 갈린다. 정수는 모두 `auto i = 타입{0};` 하나로 쓴다(아래 "정수 타입").
 - `condition_variable_any` + `stop_token`(Lane, Scheduler): 직접 `_stopping` 을 두는 것보다 느리다(performance.html 사례 8).
-- 크래시 경로의 `std::print`: 서식 버퍼를 할당할 수 있다. 할당 없는 `std::fputs` 를 쓴다(CrashDump, Assert).
+- 크래시 경로의 `std::print`: 서식 버퍼를 할당할 수 있다. CrashDump 는 할당 없는 `std::fputs` 를 쓴다(Assert 는 메시지 서식이 필요해 `std::format`·`std::print` 를 쓰되 예외를 밖으로 내보내지 않는다).
+- `std::move_only_function`(`RuidGenerator::Clock`, `PacketDispatcher::Handler`): 빈 `std::function` 을 넘기면 비지 않은 값이 되어 만들 때의 빈 함수 `ASSERT` 를 지나고, 부를 때 `bad_function_call` 이 난다. 시작할 때 잡던 실수가 실행 중 예외로 늦어지므로 `std::function` 을 쓴다(안전 > 편의). Lane 의 일(`Post`)은 `unique_ptr` 을 잡아 옮겨야 해서 `move_only_function` 이다.
 - `std::stacktrace`: 크래시 때 느리고, 덤프(CrashDump)가 같은 일을 한다.
 - `[[assume]]`: 틀리면 정의되지 않은 동작이다. 그 자리는 Release 에서도 `ASSERT` 로 검사한다(안전 > 성능).
 - `std::byteswap`·`std::bit_cast`(패킷 머리): 형식이 리틀 엔디안 고정이고, 정렬 안 된 버퍼는 `memcpy` 가 맞다.

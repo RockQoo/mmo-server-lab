@@ -177,6 +177,34 @@ TEST(TimerHeap, StaysCorrectAfterManyCancels)
     EXPECT_EQ(ran, (std::vector<int32_t>{1, 2}));
 }
 
+// 리뷰 C1-04: 힙을 다시 만든 뒤에도(unordered_map 순서로 다시 쌓는다) 같은 시각은 넣은 순서다
+TEST(TimerHeap, SameTimeKeepsAddOrderAfterCompaction)
+{
+    TimerHeap heap;
+    std::vector<int32_t> ran;
+    for (auto i = int32_t{0}; i < 200; ++i)
+    {
+        heap.Add(Start + 1s, [&ran, i] { ran.push_back(i); });
+    }
+    std::vector<TimerId> far;
+    for (auto i = int32_t{0}; i < 1000; ++i)
+    {
+        far.push_back(heap.Add(Start + 1h, [] {}));
+    }
+    for (const auto id : far)
+    {
+        EXPECT_TRUE(heap.Cancel(id));
+    }
+
+    heap.RunDue(Start + 1s);
+
+    ASSERT_EQ(ran.size(), 200U);
+    for (auto i = int32_t{0}; i < 200; ++i)
+    {
+        EXPECT_EQ(ran[static_cast<std::size_t>(i)], i);
+    }
+}
+
 // 리뷰 G13: 일이 예외를 던지면 RunDue 가 그대로 던지고, 던진 일(주기 일이어도)은 사라진다. 남은 일은 그대로 있고,
 // 다시 RunDue 를 불러도 된다(실행 중 표시가 남아 ASSERT 에 걸리지 않는다).
 TEST(TimerHeap, ThrowingJobIsDroppedAndHeapStaysUsable)

@@ -66,6 +66,12 @@ namespace Base
         template <typename T, typename Alloc>
         inline constexpr bool IsConfigVector<std::vector<T, Alloc>> = true;
 
+        // 문자 타입은 std::in_range 가 받지 않는다. 표준 헤더 안 깊은 에러 대신 static_assert 로 알린다(리뷰 C1-06)
+        template <typename T>
+        inline constexpr bool IsCharType =
+            std::is_same_v<T, char> || std::is_same_v<T, wchar_t> || std::is_same_v<T, char8_t> ||
+            std::is_same_v<T, char16_t> || std::is_same_v<T, char32_t>;
+
         // 값 하나를 검사하고 넣는다. 문제가 없으면 빈 글(그때만 out 이 바뀐다).
         template <typename T>
         std::string ReadConfigValue(const nlohmann::json& json, T& out, const std::string& path)
@@ -80,6 +86,8 @@ namespace Base
             }
             else if constexpr (std::is_integral_v<T>)
             {
+                static_assert(!IsCharType<T>,
+                              "config integer fields must be integer types (int8_t, uint8_t, ...), not char types");
                 // 정수 JSON 만 받는다(1.5, 1e100, true 는 여기서 거절). 64비트 값으로 꺼내 범위를 본 뒤에만 바꾼다.
                 if (json.is_number_unsigned())
                 {

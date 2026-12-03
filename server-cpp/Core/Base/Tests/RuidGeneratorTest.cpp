@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <latch>
 #include <memory>
 #include <thread>
@@ -204,6 +205,12 @@ TEST(RuidGeneratorDeathTest, RejectsClockOutOfRange)
 {
     RuidGenerator generator(1, 0, [] { return int64_t{-1}; });
     EXPECT_DEATH(static_cast<void>(generator.Next()), "clock out of range");
+}
+
+// 리뷰 C1-02: 빈 std::function 시계도 만들 때 잡는다(move_only_function 은 빈 std::function 을 비지 않은 값으로 품는다)
+TEST(RuidGeneratorDeathTest, RejectsEmptyStdFunctionClock)
+{
+    EXPECT_DEATH(RuidGenerator(1, 0, std::function<int64_t()>{}), "clock is empty");
 }
 
 TEST(RuidGeneratorDeathTest, CreateBeforeInitCrashes)

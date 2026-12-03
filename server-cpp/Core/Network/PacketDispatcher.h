@@ -39,8 +39,9 @@ namespace Network
     class PacketDispatcher
     {
     public:
-        using Handler =
-            std::move_only_function<void(Session& session, PacketHeader header, std::span<const std::byte> body) const>;
+        // std::function 이다: move_only_function 은 빈 std::function 을 비지 않은 값으로 품어 Register 의 ASSERT 를
+        // 지나 실행 중 Lane 에서 bad_function_call 이 난다(리뷰 C1-01, 안전 > 편의)
+        using Handler = std::function<void(Session& session, PacketHeader header, std::span<const std::byte> body)>;
 
         PacketDispatcher() = default;
         ~PacketDispatcher() = default;

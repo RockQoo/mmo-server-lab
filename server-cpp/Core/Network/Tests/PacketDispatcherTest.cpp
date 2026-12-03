@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <map>
 #include <memory>
@@ -179,6 +180,17 @@ TEST(PacketDispatcher, ContainsOnlyRegisteredIds)
     dispatcher.Register(EchoId, basic, [](Session&, PacketHeader, std::span<const std::byte>) {});
     EXPECT_TRUE(dispatcher.Contains(EchoId));
     EXPECT_FALSE(dispatcher.Contains(RecordId));
+}
+
+// 리뷰 C1-01: 빈 std::function 처리 함수도 등록할 때 잡는다(실행 중 Lane 에서 bad_function_call 이 나지 않게)
+TEST(PacketDispatcherDeathTest, RejectsEmptyStdFunctionHandler)
+{
+    Messaging::LaneGroupSet groups;
+    auto& basic = groups.Add(LaneGroupKind::Basic, 1);
+    PacketDispatcher dispatcher;
+    EXPECT_DEATH(
+        dispatcher.Register(EchoId, basic, std::function<void(Session&, PacketHeader, std::span<const std::byte>)>{}),
+        "needs a handler");
 }
 
 // 등록한 번호는 Basic 그룹의 Lane 에서 처리되고, 거기서 Send 한 답이 돌아온다.
