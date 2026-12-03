@@ -16,6 +16,38 @@
 - include는 빈 줄로 나눈 그룹(표준 / 외부 / 프로젝트) 안에서만 정렬
 - namespace 끝에 `} // namespace Base` 주석이 자동으로 붙는다
 
+## 언어 버전: C++23 (2026-12-03)
+
+C++23 문법과 표준 라이브러리를 최대한 쓴다(CLAUDE.md "언어 버전"). 같은 일을 하는 옛 방식이 있으면 새 방식을 쓴다. 단 안전 > 성능 > 편의이고, MSVC 에서 컴파일되는 것만 쓴다.
+
+| 쓰는 것 | 옛 방식 | 예 |
+|---|---|---|
+| `std::expected` + `and_then`·`transform` | 오류 코드, 예외 | `ConfigReader::Read` |
+| `std::print`·`std::println`·`std::format` | `printf`, `cout` | Log, 도구 출력 |
+| `std::to_underlying` | `static_cast<기반 타입>(enum)` | `LaneGroupKind` 칸 번호 |
+| `using enum` | `case Kind::A:` 반복 | `ToString(LaneGroupKind)` |
+| ranges 알고리즘·views(`fold_left`, `views::reverse`, `ranges::equal`, `from_range`) | 손으로 쓴 반복문, 반복자 쌍 | `UnitOfWork::Rollback`, `TimerHeap` |
+| `std::in_range<T>(값)` | `numeric_limits` 비교 | `ConfigReader` 정수 범위 |
+| `std::move_only_function`(여러 스레드가 부르면 `... const`) | `std::function` | `RuidGenerator::Clock`, `PacketDispatcher::Handler` |
+| static `operator()`(상태 없는 함수 객체) | `const` 멤버 `operator()` | `ObjectPool::Deleter`, `std::hash<StrongId>` |
+| 기본 `operator<=>` | 손으로 쓴 `operator<` | `TimerHeap::Slot` |
+| `std::is_scoped_enum_v` | `std::is_enum_v` | 로그 카테고리, 에러 코드 |
+| `string::contains` | `find(...) != npos` | 테스트 |
+| `std::jthread` | `std::thread` + `join` | Lane, 테스트 |
+
+**일부러 쓰지 않는 것**(새 방식이지만 이유가 있다):
+
+- `0uz`: `std::size_t` 에만 있는 접미사라 `int32_t{0}` 과 모양이 갈린다. 정수는 모두 `auto i = 타입{0};` 하나로 쓴다(아래 "정수 타입").
+- `condition_variable_any` + `stop_token`(Lane, Scheduler): 직접 `_stopping` 을 두는 것보다 느리다(performance.html 사례 8).
+- 크래시 경로의 `std::print`: 서식 버퍼를 할당할 수 있다. 할당 없는 `std::fputs` 를 쓴다(CrashDump, Assert).
+- `std::stacktrace`: 크래시 때 느리고, 덤프(CrashDump)가 같은 일을 한다.
+- `[[assume]]`: 틀리면 정의되지 않은 동작이다. 그 자리는 Release 에서도 `ASSERT` 로 검사한다(안전 > 성능).
+- `std::byteswap`·`std::bit_cast`(패킷 머리): 형식이 리틀 엔디안 고정이고, 정렬 안 된 버퍼는 `memcpy` 가 맞다.
+- `std::from_chars`(도구 인자): 잘못된 입력 처리를 새로 짜야 해서 도구에서는 보류했다.
+- `atomic::wait`(SessionPool 끊기 대기): 쓰는 쪽에 `notify` 를 넣어야 하고 기다림이 짧아 이득이 작다.
+
+**측정한 뒤에 바꿀 것**(성능 경로라 벤치 없이 바꾸지 않는다): 풀 캐시 정리의 `std::shift_left`(BufferPool, ObjectPool), `BufferPool::ClassIndex` 의 `std::countr_zero`, 송신 줄·`ByteWriter` 의 `append_range`, `ByteReader` 의 `resize_and_overwrite`.
+
 ## 확정
 
 ### 중괄호와 들여쓰기 (2026-11-17)
@@ -196,6 +228,32 @@ void Push(Message msg)
 # 코딩 규칙 (C#)
 
 클래스·namespace 이름은 C++과 같다(`docs/naming.md`). 나머지는 C# 관례(MS 공식 이름 규칙)를 따른다.
+
+### 언어 버전: C# 14 (2026-12-03)
+
+C# 14 문법과 BCL 을 최대한 쓴다(CLAUDE.md "언어 버전", `LangVersion 14`). 같은 일을 하는 옛 방식이 있으면 새 방식을 쓴다. 단 안전 > 성능 > 편의다.
+
+| 쓰는 것 | 버전 | 옛 방식 | 예 |
+|---|---|---|---|
+| `field` 키워드 | 14 | 속성 뒤의 private 필드 | EchoClient `Phase` |
+| Span 암시 변환(배열 → `ReadOnlySpan`) | 14 | `.AsSpan()` | `ByteCodecs` 쓰기 |
+| `System.Threading.Lock` | 13 | `object` 락 | Session, Scheduler |
+| `params ReadOnlySpan<T>`·params 컬렉션 | 13 | `params T[]`(호출마다 배열) | 테스트 `Packet`, Logger |
+| 기본 생성자(매개변수를 초기화식에서만 쓸 때) | 12 | 생성자에서 필드 대입 | `UnitOfWork`, `Scheduler` |
+| 컬렉션 식 `[]`, `..` | 12 | `new List<T>()` | 곳곳 |
+| `file` 타입 | 11 | `internal` | `BlittableBytes` |
+| static abstract 인터페이스, `u8`, 원시 문자열 | 11 | - | 코덱, 테스트 |
+| `ThrowIfNull`·`ThrowIfNegativeOrZero` 등 | BCL | `if (...) throw` | 곳곳 |
+| `Stopwatch.GetTimestamp`·`GetElapsedTime`(기한) | BCL | `DateTime.UtcNow` | 테스트 대기 |
+| `TimeProvider` | BCL | 직접 만든 시계 | RuidGenerator, Scheduler |
+
+**일부러 쓰지 않는 것**:
+
+- 기본 생성자에서 매개변수를 메서드 안에서 직접 쓰기: 컴파일러가 readonly 가 아닌 숨은 필드를 만든다. 초기화식에서만 쓰고, 생성자에 검사(`ThrowIf`, `Trace.Assert`)나 시작 동작(`Task.Run`)이 있으면 일반 생성자로 둔다(`Session`, `Lane`, `ByteReader` 등).
+- `ByteCodecs` 읽기 경로의 `.AsSpan()` 빼기: C# 14 는 배열에서 `ReadOnlySpan` 쪽을 골라 `Span` 이 필요한 자리에서 컴파일 에러다.
+- `Ruid` 를 위치 기반 `record struct` 로: `with`·`init` 이 생겨 "정수에서는 `new Ruid(값)` 으로만" 의도가 약해진다.
+- `extension` 블록: 맞는 자리(`BlittableBytes.Of`)가 호출 3곳뿐이라 아직 이득이 작다. 확장 메서드가 필요해지면 이 문법으로 쓴다.
+- `FrozenDictionary`(PacketDispatcher 표): "얼리는" 단계가 API 에 필요하고 빨라지는지 재지 않았다.
 
 ### 변수 이름 (2026-11-24)
 
