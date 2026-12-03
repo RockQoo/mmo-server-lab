@@ -1,7 +1,7 @@
 #include "Scheduling/TimerHeap.h"
 
+#include <ranges>
 #include <utility>
-#include <vector>
 
 #include "Base/Assert.h"
 
@@ -117,12 +117,11 @@ namespace Scheduling
         {
             return;
         }
-        std::vector<Slot> slots;
-        slots.reserve(_timers.size());
-        for (const auto& [id, timer] : _timers)
-        {
-            slots.push_back({.due = timer.due, .id = id});
-        }
-        _heap = std::priority_queue<Slot>{std::less<Slot>{}, std::move(slots)};
+        _heap = Heap{std::from_range, _timers | std::views::transform(
+                                                    [](const auto& entry)
+                                                    {
+                                                        const auto& [id, timer] = entry;
+                                                        return Slot{.due = timer.due, .id = id};
+                                                    })};
     }
 } // namespace Scheduling

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <ranges>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -70,7 +71,7 @@ namespace Base
         // 실패를 표시한다. 콘텐츠의 에러 enum 을 받고 Core 는 0 이 아니면 실패로만 본다. 처음 실패만 남긴다(뒤의
         // 실패는 처음 실패 때문에 연달아 난 것일 가능성이 높다). 0(성공)을 넘기면 ASSERT.
         template <typename E>
-            requires std::is_enum_v<E>
+            requires std::is_scoped_enum_v<E>
         void SetErrorCode(const E errorCode) noexcept
         {
             const auto value = static_cast<int32_t>(errorCode);
@@ -114,9 +115,9 @@ namespace Base
         // 나중에 적용한 것부터 되돌리고 목록을 비운다(두 번 되돌리지 않게). 파생 소멸자가 실패일 때 부른다.
         void Rollback() noexcept
         {
-            for (auto it = _works.rbegin(); it != _works.rend(); ++it)
+            for (const auto& work : _works | std::views::reverse)
             {
-                (*it)->Rollback();
+                work->Rollback();
             }
             _works.clear();
         }

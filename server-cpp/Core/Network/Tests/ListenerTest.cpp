@@ -136,11 +136,11 @@ TEST(Listener, FailsOnPortInUseAndBadAddress)
 
     const auto second = Listener::Open(engine, "127.0.0.1", (*first)->Port(), accepted.Handler());
     ASSERT_FALSE(second.has_value());
-    EXPECT_NE(second.error().find("bind"), std::string::npos) << second.error();
+    EXPECT_TRUE(second.error().contains("bind")) << second.error();
 
     const auto bad = Listener::Open(engine, "not-an-address", 0, accepted.Handler());
     ASSERT_FALSE(bad.has_value());
-    EXPECT_NE(bad.error().find("invalid IPv4"), std::string::npos) << bad.error();
+    EXPECT_TRUE(bad.error().contains("invalid IPv4")) << bad.error();
 }
 
 // 걸어 둔 받기가 0개면 열려도 영영 접속을 못 받으므로 여는 데서 거절한다(C# 은 ArgumentOutOfRangeException)
@@ -150,7 +150,7 @@ TEST(Listener, FailsOnZeroPendingAccepts)
     Accepted accepted;
     const auto listener = Listener::Open(engine, "127.0.0.1", 0, accepted.Handler(), 0);
     ASSERT_FALSE(listener.has_value());
-    EXPECT_NE(listener.error().find("pendingAccepts"), std::string::npos) << listener.error();
+    EXPECT_TRUE(listener.error().contains("pendingAccepts")) << listener.error();
 }
 
 // 걸어 둔 받기가 있는 채로 닫아도 멈추지 않고(취소된 완료를 다 받은 뒤 돌아온다), 포트가 풀린다. 엔진보다 먼저 닫는

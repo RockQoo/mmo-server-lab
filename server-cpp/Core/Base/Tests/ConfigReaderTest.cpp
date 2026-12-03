@@ -58,8 +58,8 @@ namespace
     {
         const auto config = ConfigReader::Parse<TestConfig>(text, "test.json");
         ASSERT_FALSE(config.has_value()) << "should fail: " << text;
-        EXPECT_NE(config.error().find("test.json: "), std::string::npos) << config.error();
-        EXPECT_NE(config.error().find(expected), std::string::npos) << config.error();
+        EXPECT_TRUE(config.error().contains("test.json: ")) << config.error();
+        EXPECT_TRUE(config.error().contains(expected)) << config.error();
     }
 } // namespace
 
@@ -122,13 +122,11 @@ TEST(ConfigReader, SixtyFourBitLimits)
 
     const auto negativeUnsigned = ConfigReader::Parse<WideConfig>(R"({ "u": -1, "i": 0 })", "test.json");
     ASSERT_FALSE(negativeUnsigned.has_value());
-    EXPECT_NE(negativeUnsigned.error().find("/u value -1 is out of range"), std::string::npos)
-        << negativeUnsigned.error();
+    EXPECT_TRUE(negativeUnsigned.error().contains("/u value -1 is out of range")) << negativeUnsigned.error();
 
     const auto tooBigSigned = ConfigReader::Parse<WideConfig>(R"({ "u": 0, "i": 18446744073709551615 })", "test.json");
     ASSERT_FALSE(tooBigSigned.has_value());
-    EXPECT_NE(tooBigSigned.error().find("/i value 18446744073709551615 is out of range"), std::string::npos)
-        << tooBigSigned.error();
+    EXPECT_TRUE(tooBigSigned.error().contains("/i value 18446744073709551615 is out of range")) << tooBigSigned.error();
 }
 
 TEST(ConfigReader, FieldsNamedPathOrJsonAndBoolVector)
@@ -142,7 +140,7 @@ TEST(ConfigReader, FieldsNamedPathOrJsonAndBoolVector)
 
     const auto bad = ConfigReader::Parse<EdgeNamesConfig>(R"({ "path": "", "json": "", "flags": [ 1 ] })", "test.json");
     ASSERT_FALSE(bad.has_value());
-    EXPECT_NE(bad.error().find("/flags/0 expected bool"), std::string::npos) << bad.error();
+    EXPECT_TRUE(bad.error().contains("/flags/0 expected bool")) << bad.error();
 }
 
 TEST(ConfigReader, WrongTypeFails)
@@ -174,5 +172,5 @@ TEST(ConfigReader, ReadsFileAndReportsMissingFile)
 
     const auto missing = ConfigReader::Read<TestConfig>(path);
     ASSERT_FALSE(missing.has_value());
-    EXPECT_NE(missing.error().find("cannot open file"), std::string::npos) << missing.error();
+    EXPECT_TRUE(missing.error().contains("cannot open file")) << missing.error();
 }

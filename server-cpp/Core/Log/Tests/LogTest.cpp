@@ -85,8 +85,8 @@ TEST(Log, WritesLevelCategoryKeyValuesAndSource)
 
     ASSERT_EQ(lines.size(), 1U);
     const auto& line = lines.front();
-    EXPECT_NE(line.find("[INF] [Battle] skill hit attacker=7 state=Dead name=검사 (T"), std::string::npos) << line;
-    EXPECT_NE(line.find("LogTest.cpp:"), std::string::npos) << line;
+    EXPECT_TRUE(line.contains("[INF] [Battle] skill hit attacker=7 state=Dead name=검사 (T")) << line;
+    EXPECT_TRUE(line.contains("LogTest.cpp:")) << line;
 }
 
 TEST(Log, SkipsBelowMinimumLevel)
@@ -98,7 +98,7 @@ TEST(Log, SkipsBelowMinimumLevel)
     Log::Flush();
 
     ASSERT_EQ(lines.size(), 1U);
-    EXPECT_NE(lines.front().find("[WRN] [System] shown"), std::string::npos) << lines.front();
+    EXPECT_TRUE(lines.front().contains("[WRN] [System] shown")) << lines.front();
     EXPECT_FALSE(Log::IsEnabled(Log::Level::Info));
     EXPECT_TRUE(Log::IsEnabled(Log::Level::Error));
 }
@@ -117,7 +117,7 @@ TEST(Log, KeepsOrderFromOneThread)
     for (auto i = int32_t{0}; i < 1000; ++i)
     {
         const auto expected = std::format("n i={} ", i);
-        EXPECT_NE(lines[static_cast<std::size_t>(i)].find(expected), std::string::npos);
+        EXPECT_TRUE(lines[static_cast<std::size_t>(i)].contains(expected));
     }
 }
 

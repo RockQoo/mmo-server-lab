@@ -106,8 +106,8 @@ namespace Log
                                static_cast<int32_t>(date.year()), static_cast<uint32_t>(date.month()),
                                static_cast<uint32_t>(date.day()), clock.hours().count(), clock.minutes().count(),
                                clock.seconds().count(), clock.subseconds().count(),
-                               LevelCodes[static_cast<std::size_t>(event.level)], event.category, event.text,
-                               event.threadId, FileName(event.location.file_name()), event.location.line());
+                               LevelCodes[std::to_underlying(event.level)], event.category, event.text, event.threadId,
+                               FileName(event.location.file_name()), event.location.line());
                 for (const auto& sink : _sinks)
                 {
                     sink->Write(event, _line);

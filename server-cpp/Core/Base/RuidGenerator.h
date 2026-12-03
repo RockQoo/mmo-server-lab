@@ -38,7 +38,7 @@ namespace Base
     {
     public:
         // 기준 시각(Ruid::EpochUnixMs)부터 지난 ms를 돌려주는 시계. 테스트는 가짜 시계를 넣는다.
-        using Clock = std::function<int64_t()>;
+        using Clock = std::move_only_function<int64_t() const>; // 여러 스레드가 같이 부르므로 const 호출
 
         // 범위를 벗어난 realm(1~127), node(0~63)는 ASSERT로 멈춘다.
         RuidGenerator(const int32_t realm, const int32_t node);

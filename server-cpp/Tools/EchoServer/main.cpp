@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <print>
 #include <span>
 #include <string>
 #include <string_view>
@@ -223,7 +224,7 @@ namespace
     {
         for (;;)
         {
-            std::printf("server=cpp-%s sessions=%zu workingSetMB=%.1f\n", name, sessions(), WorkingSetMb());
+            std::println("server=cpp-{} sessions={} workingSetMB={:.1f}", name, sessions(), WorkingSetMb());
             std::fflush(stdout);
             std::this_thread::sleep_for(std::chrono::seconds{2});
         }
@@ -233,9 +234,9 @@ namespace
 int main(const int32_t argc, char** argv)
 {
     const auto options = ParseOptions(argc, argv);
-    std::printf("C++ EchoServer session=%c mode=%s threads=%u lanes=%u basic=%u pool=%u port=%u\n", options.session,
-                options.direct ? "direct" : "basic", options.threads, options.lanes, options.basic, options.pool,
-                options.port);
+    std::println("C++ EchoServer session={} mode={} threads={} lanes={} basic={} pool={} port={}", options.session,
+                 options.direct ? "direct" : "basic", options.threads, options.lanes, options.basic, options.pool,
+                 options.port);
 
     if (options.session == 'C')
     {
@@ -248,12 +249,12 @@ int main(const int32_t argc, char** argv)
                                                 {
                                                     if (const auto added = pool.Add(std::move(socket)); !added)
                                                     {
-                                                        std::printf("add failed: %s\n", added.error().c_str());
+                                                        std::println("add failed: {}", added.error());
                                                     }
                                                 });
         if (!listener)
         {
-            std::printf("listen failed: %s\n", listener.error().c_str());
+            std::println("listen failed: {}", listener.error());
             return 1;
         }
         ReportForever("C", [&pool] { return pool.UsedCount(); });
@@ -286,7 +287,7 @@ int main(const int32_t argc, char** argv)
                                             });
     if (!listener)
     {
-        std::printf("listen failed: %s\n", listener.error().c_str());
+        std::println("listen failed: {}", listener.error());
         return 1;
     }
     ReportForever("A", [&events] { return static_cast<std::size_t>(events.connected.load()); });

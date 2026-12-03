@@ -29,7 +29,7 @@ TEST(ThreadName, SetsUtf8NameOnCurrentThread)
 {
     std::wstring seen;
     auto ok = false;
-    std::thread worker(
+    std::jthread worker(
         [&]
         {
             ok = Base::SetCurrentThreadName("Zone-3 존");
@@ -46,7 +46,7 @@ TEST(ThreadName, EmptyNameIsSkippedAndBrokenUtf8Fails)
     std::wstring seen;
     auto empty = false;
     auto broken = true;
-    std::thread worker(
+    std::jthread worker(
         [&]
         {
             empty = Base::SetCurrentThreadName("");

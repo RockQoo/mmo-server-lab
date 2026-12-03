@@ -143,7 +143,7 @@ namespace Log
         // std::ofstream 대신 C 파일: 줄마다 쓰고 flush 할 때 ofstream 은 한 줄에 µs 단위가 더 들었다(LogBench)
         struct FileCloser
         {
-            void operator()(std::FILE* file) const noexcept
+            static void operator()(std::FILE* file) noexcept
             {
                 static_cast<void>(std::fclose(file));
             }
@@ -212,7 +212,7 @@ namespace Log
 
     // 레벨마다 하나. 파일·줄은 기본 인자 source_location::current()가 부른 곳으로 잡는다(매크로가 필요 없다).
     template <typename Category>
-        requires std::is_enum_v<Category>
+        requires std::is_scoped_enum_v<Category>
     LogLine Verbose(const Category category, const std::string_view message,
                     const std::source_location& location = std::source_location::current())
     {
@@ -220,7 +220,7 @@ namespace Log
     }
 
     template <typename Category>
-        requires std::is_enum_v<Category>
+        requires std::is_scoped_enum_v<Category>
     LogLine Debug(const Category category, const std::string_view message,
                   const std::source_location& location = std::source_location::current())
     {
@@ -228,7 +228,7 @@ namespace Log
     }
 
     template <typename Category>
-        requires std::is_enum_v<Category>
+        requires std::is_scoped_enum_v<Category>
     LogLine Info(const Category category, const std::string_view message,
                  const std::source_location& location = std::source_location::current())
     {
@@ -236,7 +236,7 @@ namespace Log
     }
 
     template <typename Category>
-        requires std::is_enum_v<Category>
+        requires std::is_scoped_enum_v<Category>
     LogLine Warning(const Category category, const std::string_view message,
                     const std::source_location& location = std::source_location::current())
     {
@@ -244,7 +244,7 @@ namespace Log
     }
 
     template <typename Category>
-        requires std::is_enum_v<Category>
+        requires std::is_scoped_enum_v<Category>
     LogLine Error(const Category category, const std::string_view message,
                   const std::source_location& location = std::source_location::current())
     {
@@ -252,7 +252,7 @@ namespace Log
     }
 
     template <typename Category>
-        requires std::is_enum_v<Category>
+        requires std::is_scoped_enum_v<Category>
     LogLine Fatal(const Category category, const std::string_view message,
                   const std::source_location& location = std::source_location::current())
     {

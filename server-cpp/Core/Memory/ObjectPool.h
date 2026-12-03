@@ -47,7 +47,7 @@ namespace Memory
         // 핸들이 소멸하면 풀로 반납한다. 상태가 없어 핸들(unique_ptr)은 포인터 하나 크기다.
         struct Deleter
         {
-            void operator()(T* object) const noexcept
+            static void operator()(T* object) noexcept
             {
                 ObjectPool::Shared().Return(object);
             }

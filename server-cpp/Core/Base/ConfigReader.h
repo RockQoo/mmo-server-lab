@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -83,7 +84,7 @@ namespace Base
                 if (json.is_number_unsigned())
                 {
                     const auto value = json.get<uint64_t>();
-                    if (value > static_cast<uint64_t>(std::numeric_limits<T>::max()))
+                    if (!std::in_range<T>(value))
                     {
                         return std::format("{} value {} is out of range", path, value);
                     }
@@ -92,7 +93,7 @@ namespace Base
                 else if (json.is_number_integer()) // 음수(양수는 위에서 unsigned 로 잡힌다)
                 {
                     const auto value = json.get<int64_t>();
-                    if (std::is_unsigned_v<T> || value < static_cast<int64_t>(std::numeric_limits<T>::min()))
+                    if (!std::in_range<T>(value))
                     {
                         return std::format("{} value {} is out of range", path, value);
                     }
@@ -213,12 +214,8 @@ namespace Base
         template <ConfigStruct T>
         static std::expected<T, std::string> Read(const std::filesystem::path& path)
         {
-            const auto text = Detail::ReadConfigFile(path);
-            if (!text)
-            {
-                return std::unexpected(text.error());
-            }
-            return Parse<T>(*text, path.string());
+            return Detail::ReadConfigFile(path).and_then([&path](const std::string& text)
+                                                         { return Parse<T>(text, path.string()); });
         }
     };
 } // namespace Base

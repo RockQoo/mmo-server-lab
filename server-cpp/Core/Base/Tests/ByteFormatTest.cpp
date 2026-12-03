@@ -5,8 +5,9 @@
 #include <fstream>
 #include <map>
 #include <optional>
-#include <sstream>
+#include <spanstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Base/ByteReader.h"
@@ -63,7 +64,7 @@ namespace
         auto line = std::string{};
         while (std::getline(file, line))
         {
-            auto stream = std::istringstream{line.substr(0, line.find('#'))};
+            auto stream = std::ispanstream{std::string_view{line}.substr(0, line.find('#'))};
             auto token = std::string{};
             while (stream >> token)
             {

@@ -71,7 +71,7 @@ namespace Base
 template <typename Tag, typename T>
 struct std::hash<Base::StrongId<Tag, T>> // NOLINT(bugprone-std-namespace-modification)
 {
-    std::size_t operator()(const Base::StrongId<Tag, T>& id) const noexcept
+    static std::size_t operator()(const Base::StrongId<Tag, T>& id) noexcept
     {
         return std::hash<T>{}(id.Value());
     }

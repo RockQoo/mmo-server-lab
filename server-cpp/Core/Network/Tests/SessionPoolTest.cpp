@@ -11,6 +11,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -793,8 +794,7 @@ TEST(SessionPool, StaleSendsDuringSlotReuseDoNotReachNewConnection)
         ASSERT_EQ(bytes.size(), NewPackets * newPacket.size()) << "round " << round;
         for (auto offset = std::size_t{}; offset < bytes.size(); offset += newPacket.size())
         {
-            ASSERT_TRUE(
-                std::equal(newPacket.begin(), newPacket.end(), bytes.begin() + static_cast<std::ptrdiff_t>(offset)))
+            ASSERT_TRUE(std::ranges::equal(newPacket, std::span{bytes}.subspan(offset, newPacket.size())))
                 << "new connection got another packet at " << offset << ", round " << round;
         }
         EXPECT_TRUE(server.pool.Disconnect(newHandle));

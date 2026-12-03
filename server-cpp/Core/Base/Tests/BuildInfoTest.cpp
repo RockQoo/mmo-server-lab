@@ -7,13 +7,13 @@ TEST(BuildInfo, ContainsCompilerStandardAndConfig)
 {
     const std::string info = Base::BuildInfo();
 
-    EXPECT_NE(info.find("MSVC "), std::string::npos) << info;
-    EXPECT_NE(info.find("__cplusplus="), std::string::npos) << info;
+    EXPECT_TRUE(info.contains("MSVC ")) << info;
+    EXPECT_TRUE(info.contains("__cplusplus=")) << info;
 
 #if defined(NDEBUG)
-    EXPECT_NE(info.find("Release"), std::string::npos) << info;
+    EXPECT_TRUE(info.contains("Release")) << info;
 #else
-    EXPECT_NE(info.find("Debug"), std::string::npos) << info;
+    EXPECT_TRUE(info.contains("Debug")) << info;
 #endif
 }
 

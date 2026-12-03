@@ -51,7 +51,7 @@ TEST(RwLocked, TemporaryLockReleasesAtEndOfStatement)
 {
     RwLocked<Counter> counter;
     counter.Write()->value = 1;
-    std::thread other([&] { counter.Write()->value = 2; });
+    std::jthread other([&] { counter.Write()->value = 2; });
     other.join();
     EXPECT_EQ(counter->value, 2);
 }
@@ -66,8 +66,8 @@ TEST(RwLocked, ReadersShareTheLock)
         const auto view = counter.Read();
         bothReading.arrive_and_wait(); // 둘 다 읽기를 쥐어야 지나간다(공유가 안 되면 여기서 멈춘다)
     };
-    std::thread first(reader);
-    std::thread second(reader);
+    std::jthread first(reader);
+    std::jthread second(reader);
     first.join();
     second.join();
     SUCCEED();
@@ -78,10 +78,10 @@ TEST(RwLocked, WriterBlocksReaders)
 {
     RwLocked<Counter> counter;
     std::atomic<bool> read{};
-    std::thread reader;
+    std::jthread reader;
     {
         auto writer = counter.Write();
-        reader = std::thread(
+        reader = std::jthread(
             [&]
             {
                 EXPECT_EQ(counter->value, 9); // 쓰기가 끝난 뒤의 값을 본다
@@ -100,10 +100,10 @@ TEST(RwLocked, ReaderBlocksWriter)
 {
     RwLocked<Counter> counter;
     std::atomic<bool> written{};
-    std::thread writer;
+    std::jthread writer;
     {
         const auto view = counter.Read();
-        writer = std::thread(
+        writer = std::jthread(
             [&]
             {
                 counter.Write()->value = 7;
@@ -128,15 +128,15 @@ TEST(RwLocked, ReleasesWhenExceptionThrown)
             throw std::runtime_error("content failed");
         },
         std::runtime_error);
-    std::thread other([&] { counter.Write()->value = 2; });
+    std::jthread other([&] { counter.Write()->value = 2; });
     other.join();
 
     // 기록이 남았다면 아래 Read 가 "이미 잡음"으로 보고 실제로 잡지 않아 쓰기가 기다리지 않는다
     std::atomic<bool> written{};
-    std::thread writer;
+    std::jthread writer;
     {
         const auto view = counter.Read();
-        writer = std::thread(
+        writer = std::jthread(
             [&]
             {
                 counter.Write()->value = 3;
@@ -166,7 +166,7 @@ TEST(RwLocked, NestedLocksOnSameThreadDoNotDeadlock)
         EXPECT_EQ(outer->value, 3);
     }
     // 바깥이 풀린 뒤 다른 스레드가 잡을 수 있다(안쪽이 실제로 잡지 않았으므로 한 번만 풀렸다)
-    std::thread other([&] { counter.Write()->value = 4; });
+    std::jthread other([&] { counter.Write()->value = 4; });
     other.join();
     EXPECT_EQ(counter->value, 4);
 }
@@ -190,7 +190,7 @@ TEST(RwLocked, ConcurrentWritesAreExact)
     constexpr int32_t Threads{8};
     constexpr int32_t PerThread{10'000};
     RwLocked<Counter> counter;
-    std::vector<std::thread> threads;
+    std::vector<std::jthread> threads;
     threads.reserve(Threads);
     for (int32_t t = 0; t < Threads; ++t)
     {

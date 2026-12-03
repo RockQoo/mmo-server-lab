@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <utility>
 
 namespace Messaging
 {
@@ -23,26 +24,27 @@ namespace Messaging
     };
 
     // None 을 뺀 그룹 종류 수 + 1(배열 크기, None 칸은 비워 둔다)
-    inline constexpr std::size_t LaneGroupKindCount{static_cast<std::size_t>(LaneGroupKind::Timer) + 1};
+    inline constexpr std::size_t LaneGroupKindCount{std::size_t{std::to_underlying(LaneGroupKind::Timer)} + 1};
 
     // 스레드 이름 앞부분("Basic-0" 의 "Basic")
     [[nodiscard]] constexpr std::string_view ToString(const LaneGroupKind kind) noexcept
     {
         switch (kind)
         {
-            case LaneGroupKind::Network:
+            using enum LaneGroupKind;
+            case Network:
                 return "Network";
-            case LaneGroupKind::Basic:
+            case Basic:
                 return "Basic";
-            case LaneGroupKind::Db:
+            case Db:
                 return "Db";
-            case LaneGroupKind::Broadcast:
+            case Broadcast:
                 return "Broadcast";
-            case LaneGroupKind::Tick:
+            case Tick:
                 return "Tick";
-            case LaneGroupKind::Timer:
+            case Timer:
                 return "Timer";
-            case LaneGroupKind::None:
+            case None:
                 break;
         }
         return "None";

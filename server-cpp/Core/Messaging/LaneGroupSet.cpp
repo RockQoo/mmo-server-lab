@@ -8,7 +8,7 @@ namespace Messaging
     {
         constexpr std::size_t IndexOf(const LaneGroupKind kind) noexcept
         {
-            return static_cast<std::size_t>(kind);
+            return std::to_underlying(kind);
         }
     } // namespace
 

@@ -15,11 +15,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <print>
 #include <span>
 #include <string>
 #include <string_view>
@@ -109,7 +109,7 @@ namespace
         options.size = std::max<uint32_t>(options.size, Network::PacketHeaderSize + sizeof(int64_t));
         if (options.size > Network::MaxPacketSize)
         {
-            std::printf("--size must be at most %zu (packet header size is 16 bits)\n", Network::MaxPacketSize);
+            std::println("--size must be at most {} (packet header size is 16 bits)", Network::MaxPacketSize);
             std::exit(1);
         }
         return options;
@@ -145,7 +145,7 @@ namespace
             }
             else
             {
-                std::printf("session start failed: %s\n", started.error().c_str());
+                std::println("session start failed: {}", started.error());
             }
         }
 
@@ -222,7 +222,7 @@ namespace
         if (connect(static_cast<SOCKET>(client.Native()), reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)) !=
             0)
         {
-            std::printf("connect failed (WSA %d)\n", WSAGetLastError());
+            std::println("connect failed (WSA {})", WSAGetLastError());
             return Network::Socket{};
         }
         const BOOL noDelay = TRUE;
@@ -304,7 +304,7 @@ int main(const int argc, char** argv)
     groups.Stop();
     if (timedOut > 0)
     {
-        std::printf("warning: %u connection(s) did not disconnect within 5s\n", timedOut);
+        std::println("warning: {} connection(s) did not disconnect within 5s", timedOut);
     }
     for (const auto& connection : connections)
     {
@@ -315,9 +315,10 @@ int main(const int argc, char** argv)
             buckets[bucket] += connection->buckets[bucket];
         }
     }
-    std::printf("client=cpp connections=%u depth=%u size=%u echoesPerSec=%.0f p50us=%.1f p99us=%.1f disconnected=%u\n",
-                options.connections, options.depth, options.size, static_cast<double>(echoes) / elapsed,
-                static_cast<double>(Percentile(buckets, echoes, 0.50)) / 1000.0,
-                static_cast<double>(Percentile(buckets, echoes, 0.99)) / 1000.0, unexpected);
+    std::println(
+        "client=cpp connections={} depth={} size={} echoesPerSec={:.0f} p50us={:.1f} p99us={:.1f} disconnected={}",
+        options.connections, options.depth, options.size, static_cast<double>(echoes) / elapsed,
+        static_cast<double>(Percentile(buckets, echoes, 0.50)) / 1000.0,
+        static_cast<double>(Percentile(buckets, echoes, 0.99)) / 1000.0, unexpected);
     return 0;
 }

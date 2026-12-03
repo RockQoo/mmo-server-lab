@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <functional>
 
 namespace Metrics
 {
@@ -33,10 +34,7 @@ namespace Metrics
                                     const int64_t max) noexcept
         {
             auto snapshot = HistogramSnapshot{};
-            for (const auto count : counts)
-            {
-                snapshot.count += count;
-            }
+            snapshot.count = std::ranges::fold_left(counts, int64_t{0}, std::plus{});
             snapshot.sum = sum;
             snapshot.max = max;
             snapshot.p50 = Percentile(counts, snapshot.count, max, 500);

@@ -1,11 +1,14 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
-#include <sstream>
+#include <span>
+#include <spanstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Network/PacketFramer.h"
@@ -27,7 +30,7 @@ namespace
         auto line = std::string{};
         while (std::getline(file, line))
         {
-            auto stream = std::istringstream{line.substr(0, line.find('#'))};
+            auto stream = std::ispanstream{std::string_view{line}.substr(0, line.find('#'))};
             auto token = std::string{};
             while (stream >> token)
             {
@@ -94,7 +97,8 @@ TEST(PacketHeader, WritesGoldenBytes)
     const auto golden = LoadHex("packets.hex");
     auto bytes = std::array<std::byte, Network::PacketHeaderSize>{};
     Network::WritePacketHeader(bytes, {.size = 8, .id = 0x0201});
-    EXPECT_TRUE(std::equal(bytes.begin(), bytes.end(), golden.begin()));
+    ASSERT_GE(golden.size(), bytes.size());
+    EXPECT_TRUE(std::ranges::equal(bytes, std::span{golden}.first(bytes.size())));
     EXPECT_EQ(Network::ReadPacketHeader(bytes), (PacketHeader{.size = 8, .id = 0x0201}));
 }
 

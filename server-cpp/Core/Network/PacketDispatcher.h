@@ -39,7 +39,8 @@ namespace Network
     class PacketDispatcher
     {
     public:
-        using Handler = std::function<void(Session& session, PacketHeader header, std::span<const std::byte> body)>;
+        using Handler =
+            std::move_only_function<void(Session& session, PacketHeader header, std::span<const std::byte> body) const>;
 
         PacketDispatcher() = default;
         ~PacketDispatcher() = default;
