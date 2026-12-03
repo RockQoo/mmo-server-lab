@@ -8,7 +8,7 @@ MMORPG 서버를 기능 하나씩 만들면서, **설계 결정마다 벤치마�
 |---|---|
 | 서버 구조 | **World 중심(2026-11-29, 결정 005)**: Client → Gateway → World → Zone + BotServer. World 가 경로표·로그인·공용 데이터·DB 관문. 결정 001(분산 존, Gateway → Zone 직접)은 비교할 대안으로 남김 |
 | C++ 서버 (주력) | C++23(MSVC `/std:c++latest`. C++26 기능은 MSVC에서 실제로 컴파일되는 것만 쓴다. 2026-11-27 확인 때는 하나도 안 됐다), Windows IOCP 직접 사용, CMake + vcpkg, GoogleTest. 메시지 큐 + 스레드 어피니티 |
-| C# 서버 (비교) | .NET 10 (LTS). async/await, `Channel<T>`, GC 할당 최소화. xUnit, BenchmarkDotNet |
+| C# 서버 (비교) | .NET 10 (LTS), **C# 14**. async/await, `Channel<T>`, GC 할당 최소화. xUnit, BenchmarkDotNet |
 | 프로토콜 | `proto/` 스키마 하나 → `tools/CodeGen`(C# 콘솔)이 C++·C# 코드를 생성 |
 | 클라이언트 | **UE5 5.8 하나**(C++만, 블루프린트 금지). 이동·액션 동기화 확인용 뷰어(UI, 이펙트, 지형 없음). 같은 프로토콜이라 두 서버에 다 붙는다 |
 | 봇 | **C++ BotServer 하나**. 두 서버를 같은 봇·같은 시나리오로 잰다. Behavior Tree |
@@ -24,6 +24,14 @@ MMORPG 서버를 기능 하나씩 만들면서, **설계 결정마다 벤치마�
 - **같은 개념이면 클래스 이름과 namespace가 같다**(`Base::ByteWriter` ↔ `Base.ByteWriter`). 대응표는 `docs/naming.md`. 이름이 표준 라이브러리·BCL과 충돌하면 C++ 쪽 이름을 바꿔 둘 다 겹치지 않게 한다.
 - **한쪽 언어에만 필요한 것은 그쪽에만 둔다.** 예: C++ `RwLocked<T>`는 C#에 대응 클래스가 없다(이유는 `docs/naming.md`). 빠진 이유는 단위 보고서 비교표에 적는다.
 - 파일 이름, 메서드 표기 같은 세부는 각 언어 관례를 따른다.
+
+## 언어 버전: C++23 · C# 14를 최대한 쓴다 (2026-12-03)
+
+- **C++23, C# 14 문법과 표준 라이브러리 기능을 최대한 쓴다.** 두 버전 모두 정식으로 나와 검증된 버전이다. 같은 일을 하는 옛 방식과 새 방식이 있으면 새 방식을 쓴다(예: C++ `std::expected`, `std::ranges::to`, `std::print`·`std::format`, deducing this, `std::to_underlying` / C# `field` 키워드, `extension` 블록, `?.` 대입, 컬렉션 식).
+- 단, 우선순위 **안전 > 성능 > 편의**는 그대로다. 새 문법이 더 느리거나(측정) 덜 안전하면 쓰지 않고 이유를 주석에 적는다. 쓸 자리가 없는 기능을 억지로 넣지 않는다.
+- C++은 **MSVC에서 실제로 컴파일되는 것만** 쓴다(C++23 중에도 MSVC가 아직 안 되는 것이 있다). C++26 기능도 같은 조건이다.
+- C#은 `LangVersion` 을 `14` 로 고정한다(`server-cs/Directory.Build.props`). 새 버전으로 올릴 때는 이 절과 함께 바꾼다.
+- 기존 코드도 이 규칙에 맞춘다. 버전별로 쓰는 기능 목록은 `docs/coding-style.md` "언어 버전".
 
 ## 가져다 쓸 것과 직접 만들 것 (2026-11-24 갱신)
 

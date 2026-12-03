@@ -2,7 +2,8 @@
   <!-- server-cs 아래 모든 프로젝트의 공통 설정. 프로젝트 파일에는 다른 점만 적는다. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <LangVersion>latest</LangVersion>
+    <!-- C# 14 를 최대한 쓴다(CLAUDE.md "언어 버전"). latest 는 SDK 를 따라 바뀌어 고정한다. -->
+    <LangVersion>14</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- 경고는 가장 높게, 경고가 하나라도 나오면 빌드 실패(C++ 의 /Wall /WX /analyze 와 같은 목적).
