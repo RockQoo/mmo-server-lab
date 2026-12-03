@@ -8,6 +8,7 @@
 |---|---|
 | [coding-style.md](coding-style.md) | 코딩 규칙: 이름, 중괄호, 폴더, 정수 타입. 검사 도구 설정 |
 | [naming.md](naming.md) | C++ ↔ C# 이름 대응표(확정된 이름만). 한쪽 언어에만 있는 클래스와 그 이유 |
+| [cpp-cs-differences.md](cpp-cs-differences.md) | C++ ↔ C# 설계가 갈리는 곳: 메시지 안전(소유권 이동 vs 불변), 메모리(풀 vs GC), Lane·네트워크·타이머 등. 두 서버의 성능·동작이 다를 때 먼저 볼 곳 |
 | [class-map.html](class-map.html) | 클래스 지도: Core 전체 계획(앞으로 만들 것 포함), 진행 상태 |
 | [libraries.md](libraries.md) | 가져다 쓴 외부 라이브러리와 이유 |
 
