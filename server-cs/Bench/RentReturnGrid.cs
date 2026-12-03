@@ -34,9 +34,10 @@ internal sealed class RentReturnGrid<T> : IDisposable where T : class
     // OperationsPerInvoke 와 같은 횟수를 한다. Codex 리뷰 2차 R1, C++ 과 같은 나눔).
     public void Run(int totalOps, Func<T> rent, Action<T> giveBack)
     {
-        if (totalOps <= 0 || totalOps % BlockSize != 0)
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(totalOps);
+        if (totalOps % BlockSize != 0)
         {
-            throw new ArgumentException("totalOps must be a positive multiple of 64", nameof(totalOps));
+            throw new ArgumentException("totalOps must be a multiple of 64", nameof(totalOps));
         }
         var totalBlocks = totalOps / BlockSize;
         _team.RunEach(t =>

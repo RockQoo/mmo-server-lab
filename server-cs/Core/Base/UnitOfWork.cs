@@ -16,19 +16,14 @@ namespace Base;
 // 파생이 결말을 빠뜨릴 수 없게 하고, using 을 빼먹는 실수는 분석기 경고 CA2000(빌드 에러)이 잡는다.
 //
 // 스레드: 한 UnitOfWork 는 그 플레이어의 Lane 하나에서만 쓴다(락 없음).
-public abstract class UnitOfWork : IDisposable
+// requestId 는 이 요청을 가리킨다. Work 목록 밖에 둬서 실패로 목록이 비어도 응답을 짝지을 수 있다.
+public abstract class UnitOfWork(Ruid requestId) : IDisposable
 {
     private readonly List<IWork> _works = [];
     private int _errorCode; // 0 = 성공
     private bool _disposed;
 
-    // requestId 는 이 요청을 가리킨다. Work 목록 밖에 둬서 실패로 목록이 비어도 응답을 짝지을 수 있다.
-    protected UnitOfWork(Ruid requestId)
-    {
-        RequestId = requestId;
-    }
-
-    public Ruid RequestId { get; }
+    public Ruid RequestId { get; } = requestId;
     public bool HasError => _errorCode != 0;
     public int Error => _errorCode;
     public bool IsEmpty => _works.Count == 0;

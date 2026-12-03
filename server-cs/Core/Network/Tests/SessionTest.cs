@@ -85,11 +85,11 @@ public class SessionTest
         return client;
     }
 
-    private static byte[] Packet(ushort id, params byte[] body)
+    private static byte[] Packet(ushort id, params ReadOnlySpan<byte> body)
     {
         var bytes = new byte[PacketHeader.HeaderSize + body.Length];
         new PacketHeader((ushort)bytes.Length, id).Write(bytes);
-        body.CopyTo(bytes, PacketHeader.HeaderSize);
+        body.CopyTo(bytes.AsSpan(PacketHeader.HeaderSize));
         return bytes;
     }
 

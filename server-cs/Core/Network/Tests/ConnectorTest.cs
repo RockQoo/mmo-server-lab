@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Collections.Concurrent;
 using System.Net.Sockets;
 
@@ -25,10 +26,10 @@ public class ConnectorTest
     // 조건이 참이 될 때까지 기다린다(최대 10초). 참이 되면 true.
     private static async Task<bool> WaitUntil(Func<bool> condition)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        var start = Stopwatch.GetTimestamp(); // 단조 시계: 시스템 시각이 바뀌어도 기한이 흔들리지 않는다
         while (!condition())
         {
-            if (DateTime.UtcNow > deadline)
+            if (Stopwatch.GetElapsedTime(start) > TimeSpan.FromSeconds(10))
             {
                 return false;
             }

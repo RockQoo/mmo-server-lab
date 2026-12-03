@@ -1,3 +1,4 @@
+using System.Diagnostics;
 namespace Messaging.Tests;
 
 // C++ LaneGroupSetTest 와 같은 내용(잘못 쓰기는 C# 이 예외라 테스트가 하나 더 있다).
@@ -42,8 +43,8 @@ public class LaneGroupSetTest
         Assert.True(basic[0].TryPost(() =>
         {
             started.SetResult();
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-            while (DateTime.UtcNow < deadline)
+            var start = Stopwatch.GetTimestamp();
+            while (Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(2))
             {
                 if (!network[0].TryPost(() => { }))
                 {

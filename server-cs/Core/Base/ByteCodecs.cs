@@ -68,7 +68,7 @@ public static class Blittable<T, TCodec> where TCodec : IByteCodec<T>
 }
 
 // Blittable 이 true 인 타입의 span 을 바이트로 본다(복사 없음)
-internal static class BlittableBytes
+file static class BlittableBytes
 {
     public static ReadOnlySpan<byte> Of<T>(ReadOnlySpan<T> items) =>
         MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, byte>(ref MemoryMarshal.GetReference(items)),
@@ -293,7 +293,7 @@ public readonly struct IntegerArrayCodec<T> : IByteCodec<T[]> where T : unmanage
         }
         if (writer.WriteCount(value.Length))
         {
-            writer.WriteBytes(MemoryMarshal.AsBytes(value.AsSpan()));
+            writer.WriteBytes(MemoryMarshal.AsBytes(value));
         }
     }
 

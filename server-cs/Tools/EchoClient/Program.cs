@@ -131,7 +131,6 @@ internal sealed class Connection : ISessionEvents
     public const int Measuring = 1;
     public const int Stopping = 2;
 
-    private static int s_phase = WarmingUp;
     private readonly Lock _sendLock = new();
     private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly byte[] _packet;
@@ -145,9 +144,9 @@ internal sealed class Connection : ISessionEvents
 
     public static int Phase
     {
-        get => Volatile.Read(ref s_phase);
-        set => Volatile.Write(ref s_phase, value);
-    }
+        get => Volatile.Read(ref field);
+        set => Volatile.Write(ref field, value);
+    } = WarmingUp;
 
     public long[] Buckets { get; } = new long[LatencyHistogram.BucketCount];
     public long Echoes { get; private set; }

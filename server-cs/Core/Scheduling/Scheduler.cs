@@ -22,21 +22,16 @@ public readonly record struct TimerId(ulong Value);
 //
 // 같은 점: 모든 메서드는 어느 스레드에서 불러도 된다. Cancel 이 true 면 그 뒤로 일이 새로 시작하지 않는다(시각이 돼
 // Lane 에 이미 넣었지만 아직 안 돈 회차도 막는다). 다른 스레드에서 Cancel 할 때 Lane 에서 돌고 있는 한 번은 끝까지 돈다.
-public sealed class Scheduler : IAsyncDisposable
+// timeProvider 를 주지 않으면 TimeProvider.System(실제 시계)
+public sealed class Scheduler(TimeProvider? timeProvider = null) : IAsyncDisposable
 {
-    private readonly TimeProvider _time;
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private readonly Lock _lock = new();
     private readonly Dictionary<ulong, Entry> _entries = []; // _lock 이 지킨다. 끝난 한 번짜리는 Lane 에서 지운다
     private ulong _lastId;                                     // _lock 이 지킨다
     private bool _disposed;                                    // _lock 이 지킨다
     private Task? _disposing;                                  // _lock 이 지킨다. 처음 DisposeAsync 가 만든다
     private readonly List<Task> _canceling = [];               // _lock 이 지킨다. Cancel 이 멈춘 타이머의 콜백 끝
-
-    // timeProvider 를 주지 않으면 TimeProvider.System(실제 시계)
-    public Scheduler(TimeProvider? timeProvider = null)
-    {
-        _time = timeProvider ?? TimeProvider.System;
-    }
 
     // delay 뒤 한 번 lane 에서 job 을 실행한다. DisposeAsync 뒤면 등록하지 않고 default(0).
     public TimerId After(TimeSpan delay, Lane lane, Action job) => Add(delay, Timeout.InfiniteTimeSpan, lane, job);
